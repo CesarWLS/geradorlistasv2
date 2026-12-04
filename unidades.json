@@ -3,30 +3,30 @@
         "UNIDADE": "CLINICA DE DESENVOLVIMENTO INFANTIL DESPERTARE BANGU",
         "CNPJ": "65.770.511/0001-38",
         "PRESTADOR": "70000236",
-        "ENDERECO": ""
+        "ENDERECO": "R Francisco Franco, 156 – Bangu, Rio de Janeiro – RJ, CEP 21.820-050"
     },
     "SANTA CRUZ": {
         "UNIDADE": "CLINICA DE DESENVOLVIMENTO INFANTIL DESPERTARE SANTA CRUZ",
         "CNPJ": "61.467.459/0001-94",
         "PRESTADOR": "70000236",
-        "ENDERECO": ""
+        "ENDERECO": "Rua Felipe Cardoso 304 - Santa Cruz CEP 23515-000 - Rio de Janeiro - RJ"
     },
     "BARRA": {
         "UNIDADE": "CLÍNICA DE DESENVOLVIMENTO INFANTIL DESPERTARE JPA LTDA",
         "CNPJ": "54.771.321/0001-19",
         "PRESTADOR": "70000251",
-        "ENDERECO": ""
+        "ENDERECO": "Est Cel Pedro Corrêa, 1449 – Jacarepaguá, Rio de Janeiro – RJ, CEP 22775-090"
     },
     "RECREIO": {
         "UNIDADE": "Clinica de Desenvolvimento Infantil Despertare",
         "CNPJ": "46.272.775/0001-17",
         "PRESTADOR": "70000233",
-        "ENDERECO": ""
+        "ENDERECO": "Rua São Francisco de Assis, 201 - Recreio dos Bandeirantes. CEP 22790-530"
     },
     "CAMPO GRANDE": {
         "UNIDADE": "CLINICA DE DESENVOLVIMENTO INFANTIL DESPERTARE CG",
         "CNPJ": "50.447.486/0001-89",
         "PRESTADOR": "70000236",
-        "ENDERECO": ""
+        "ENDERECO": "Rua Amaral Costa, 473 – Campo Grande  – Cep – 23050-260 - Rio de Janeiro - RJ"
     }
 }
