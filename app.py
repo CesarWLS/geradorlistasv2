@@ -7,6 +7,7 @@ from datetime import date, timedelta, datetime
 import re
 import io
 import os
+import json
 import openpyxl
 from openpyxl.cell.cell import MergedCell
 from copy import copy, deepcopy
@@ -17,6 +18,7 @@ from PIL import Image as PILImage
 MODELO_PADRAO_NOME = "MODELOLISTA.xlsx"
 MODELO_DESPERTARE_NOME = "ModeloDespertare.docx"
 ARQUIVO_TUSS_PADRAO = "CODIGOS TUSS PADRÃO.txt"
+ARQUIVO_UNIDADES = "unidades.json"
 ARQUIVO_LOGO = "Logo.png"
 
 # Nova Expressão Regular flexível (Lê "17:00", "17h", "17H", "17h50" e separadores como "-", "às", "as")
@@ -25,6 +27,15 @@ PADRAO_BUSCA_HORARIO = r'(?:[0-2]?\d)(?::[0-5]\d|[hH](?:[0-5]\d)?)\s*(?:às|as|-
 # ==========================================
 # FUNÇÕES AUXILIARES E DE FORMATAÇÃO
 # ==========================================
+
+def carregar_unidades():
+    if os.path.exists(ARQUIVO_UNIDADES):
+        try:
+            with open(ARQUIVO_UNIDADES, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        except Exception as e:
+            st.error(f"Erro ao ler '{ARQUIVO_UNIDADES}': Verifique a formatação JSON (vírgulas e dois-pontos). Detalhe: {e}")
+    return {}
 
 def carregar_tuss_padrao():
     tuss_padrao = {}
@@ -105,7 +116,7 @@ def clonar_aba_com_estilo(wb_modelo, wb_destino, nome_nova_aba, imagens_cache=No
                 nova_img.height = int(nova_img.height * 0.7)
                 nova_img.anchor = nova_posicao_imagem if nova_posicao_imagem else "E25"
                 aba_destino.add_image(nova_img)
-            except Exception as e:
+            except Exception:
                 pass
 
     return aba_destino
@@ -115,7 +126,30 @@ def escrever_celula_segura(aba, row, column, value):
     if not isinstance(celula, MergedCell):
         celula.value = value
 
-def processar_placeholders_e_limpar_x(aba, paciente, especialidade, profissional, cartao, senha, linha_inicio_dados):
+def processar_placeholders_e_limpar_x(aba, paciente, especialidade, profissional, cartao, senha, dados_unidade, linha_inicio_dados):
+    unidade_nome = dados_unidade.get("UNIDADE", "")
+    cnpj = dados_unidade.get("CNPJ", "")
+    prestador = dados_unidade.get("PRESTADOR", "")
+    endereco = dados_unidade.get("ENDERECO", dados_unidade.get("ENDEREÇO", ""))
+
+    substituicoes = {
+        "[PACIENTE]": paciente,
+        "[ESPECIALIDADE]": especialidade,
+        "[TERAPIA]": especialidade,
+        "[PROFISSIONAL]": profissional,
+        "[TERAPEUTA]": profissional,
+        "[CARTÃO]": cartao,
+        "[CARTAO]": cartao,
+        "[CARTEIRINHA]": cartao,
+        "[CODIGO]": cartao,
+        "[SENHA]": senha,
+        "[UNIDADE]": unidade_nome,
+        "[CNPJ]": cnpj,
+        "[PRESTADOR]": prestador,
+        "[ENDERECO]": endereco,
+        "[ENDEREÇO]": endereco
+    }
+
     for r in range(1, aba.max_row + 1):
         for c in range(1, aba.max_column + 1):
             celula = aba.cell(row=r, column=c)
@@ -123,25 +157,15 @@ def processar_placeholders_e_limpar_x(aba, paciente, especialidade, profissional
 
             valor = celula.value
             if isinstance(valor, str):
-                if "[PACIENTE]" in valor.upper():
-                    celula.value = re.compile(re.escape("[PACIENTE]"), re.IGNORECASE).sub(paciente, valor)
-                elif "[ESPECIALIDADE]" in valor.upper():
-                    celula.value = re.compile(re.escape("[ESPECIALIDADE]"), re.IGNORECASE).sub(especialidade, valor)
-                elif "[TERAPIA]" in valor.upper():
-                    celula.value = re.compile(re.escape("[TERAPIA]"), re.IGNORECASE).sub(especialidade, valor)
-                elif "[PROFISSIONAL]" in valor.upper():
-                    celula.value = re.compile(re.escape("[PROFISSIONAL]"), re.IGNORECASE).sub(profissional, valor)
-                elif "[TERAPEUTA]" in valor.upper():
-                    celula.value = re.compile(re.escape("[TERAPEUTA]"), re.IGNORECASE).sub(profissional, valor)
-                elif any(ph in valor.upper() for ph in ["[CARTÃO]", "[CARTAO]", "[CARTEIRINHA]", "[CODIGO]"]):
-                    for ph in ["[CARTÃO]", "[CARTAO]", "[CARTEIRINHA]", "[CODIGO]"]:
-                        if ph in valor.upper():
-                            celula.value = re.compile(re.escape(ph), re.IGNORECASE).sub(cartao, valor)
-                elif any(ph in valor.upper() for ph in ["[SENHA]"]):
-                    for ph in ["[SENHA]"]:
-                        if ph in valor.upper():
-                            celula.value = re.compile(re.escape(ph), re.IGNORECASE).sub(senha, valor)
+                novo_valor = valor
+                substituiu = False
+                for ph, val_sub in substituicoes.items():
+                    if ph in novo_valor.upper():
+                        novo_valor = re.compile(re.escape(ph), re.IGNORECASE).sub(str(val_sub), novo_valor)
+                        substituiu = True
                 
+                if substituiu:
+                    celula.value = novo_valor
                 elif r >= linha_inicio_dados and (valor.strip().lower() == 'x' or valor.strip() == '[]'):
                     celula.value = ""
 
@@ -149,7 +173,6 @@ def unificar_horarios_seguidos(horarios_lista):
     if not horarios_lista: return []
     
     def parse_tempo_para_minutos(h_str):
-        # Captura H e M de forma inteligente (ex: "17:00", "17h", "17h50", "17H")
         padrao = r'([0-2]?\d)(?::([0-5]\d)|[hH]([0-5]\d)?)'
         matches = list(re.finditer(padrao, h_str))
         if len(matches) >= 2:
@@ -158,7 +181,6 @@ def unificar_horarios_seguidos(horarios_lista):
                 m1 = int(matches[0].group(2) or matches[0].group(3) or 0)
                 h2 = int(matches[1].group(1))
                 m2 = int(matches[1].group(2) or matches[1].group(3) or 0)
-                # Retorna sempre uma versão limpa (HH:MM) para ficar bonito no documento final
                 return (h1 * 60 + m1, h2 * 60 + m2, f"{h1:02d}:{m1:02d}", f"{h2:02d}:{m2:02d}")
             except ValueError:
                 pass
@@ -216,12 +238,29 @@ with col_logo:
         st.image(ARQUIVO_LOGO, width=100) 
 
 tem_tuss_local = os.path.exists(ARQUIVO_TUSS_PADRAO)
+unidades_dict = carregar_unidades()
 
-tipo_plano = st.selectbox(
-    "Selecione o Plano de Saúde:", 
-    options=["Unimed Brasil", "Leve Saúde (Em breve)", "Assim Saúde (Em breve)", "Despertare"],
-    index=0
-)
+col_unidade, col_plano = st.columns(2)
+
+with col_unidade:
+    if unidades_dict:
+        unidade_selecionada = st.selectbox(
+            "Selecione a Unidade:",
+            options=list(unidades_dict.keys()),
+            index=0
+        )
+        dados_unidade_atual = unidades_dict[unidade_selecionada]
+    else:
+        st.warning(f"⚠️ '{ARQUIVO_UNIDADES}' não encontrado ou inválido.")
+        unidade_selecionada = ""
+        dados_unidade_atual = {}
+
+with col_plano:
+    tipo_plano = st.selectbox(
+        "Selecione o Plano de Saúde:", 
+        options=["Unimed Brasil", "Leve Saúde (Em breve)", "Assim Saúde (Em breve)", "Despertare"],
+        index=0
+    )
 
 # Lógica de Adaptação Dinâmica de Interface
 is_docx_plan = "Despertare" in tipo_plano
@@ -446,7 +485,11 @@ if st.button("Gerar Lista de Presença", type="primary"):
                             "cpf": "Não consta na grade",
                             "nascimento": "Não consta na grade",
                             "primeira_data": primeira_data_global_extenso,
-                            "profissional": nome_profissional_completo
+                            "profissional": nome_profissional_completo,
+                            "UNIDADE": dados_unidade_atual.get("UNIDADE", ""),
+                            "CNPJ": dados_unidade_atual.get("CNPJ", ""),
+                            "PRESTADOR": dados_unidade_atual.get("PRESTADOR", ""),
+                            "ENDERECO": dados_unidade_atual.get("ENDERECO", dados_unidade_atual.get("ENDEREÇO", ""))
                         }
                         doc_final.render(contexto)
 
@@ -598,7 +641,7 @@ if st.button("Gerar Lista de Presença", type="primary"):
 
                         processar_placeholders_e_limpar_x(
                             aba_pronta, paciente, espec, nome_profissional_cabecalho, 
-                            cartao, senha_digitada, linha_inicio_dados
+                            cartao, senha_digitada, dados_unidade_atual, linha_inicio_dados
                         )
 
                         estilos_colunas = {col: aba_modelo_original.cell(row=linha_inicio_dados, column=col) for col in range(1, 6)}
