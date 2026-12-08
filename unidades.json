@@ -28,5 +28,11 @@
         "CNPJ": "50.447.486/0001-89",
         "PRESTADOR": "70000236",
         "ENDERECO": "Rua Amaral Costa, 473 – Campo Grande  – Cep – 23050-260 - Rio de Janeiro - RJ"
+    },
+     "VILA VELHA": {
+        "UNIDADE": "CLINICA DE DESENVOLVIMENTO INFANTIL DESPERTARE VILA VELHA LTDA",
+        "CNPJ": "61.540.758/0001-07",
+        "PRESTADOR": "",
+        "ENDERECO": "Rua Doutor Francisco Freitas Lima, 52, Vila Velha, Centro"
     }
 }
