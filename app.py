@@ -267,12 +267,9 @@ def expandir_horarios_redondos(horarios_lista):
 
     for min_ini, min_fim in intervalos:
         duracao = max(1, min_fim - min_ini)
-        # Se a sessão tiver ~50min conta 1 bloco; se tiver ~100-120min conta 2 blocos, etc.
         qtd_horas = max(1, round(duracao / 60))
 
-        # Arredonda o início para a hora cheia mais próxima (ex: 14:50 -> 15:00; 14:00 -> 14:00)
         hora_ini = round(min_ini / 60)
-        # Evita sobreposição caso a sessão anterior tenha sido arredondada para a mesma hora
         if hora_ini * 60 < ultimo_fim_alocado:
             hora_ini = ultimo_fim_alocado // 60
 
@@ -721,25 +718,35 @@ if st.button("Gerar Lista de Presença", type="primary"):
                         # Se houver mais sessões do que as linhas do modelo, insere linhas extras antes do TOTAL
                         linhas_extras = max(0, len(datas_mes) - capacidade_modelo)
                         if linhas_extras > 0:
-                            # Salva mesclagens que ficam abaixo da tabela (ex: linha da assinatura)
+                            # Salva mesclagens e alturas das linhas que ficam a partir do TOTAL (ex: linha 32 da assinatura)
                             mesclagens_inferiores = []
                             for rng in list(aba_pronta.merged_cells.ranges):
                                 if rng.min_row >= linha_total_modelo:
                                     mesclagens_inferiores.append((rng.min_row, rng.min_col, rng.max_row, rng.max_col))
                                     aba_pronta.unmerge_cells(str(rng))
 
+                            max_row_antes = aba_pronta.max_row
+                            alturas_inferiores = {
+                                r: aba_modelo_original.row_dimensions[r].height
+                                for r in range(linha_total_modelo, max_row_antes + 1)
+                            }
+
                             aba_pronta.insert_rows(linha_total_modelo, amount=linhas_extras)
 
-                            # Restaura mesclagens deslocadas e altura das linhas
+                            # Restaura mesclagens deslocadas
                             for min_r, min_c, max_r, max_c in mesclagens_inferiores:
                                 aba_pronta.merge_cells(
                                     start_row=min_r + linhas_extras, start_column=min_c,
                                     end_row=max_r + linhas_extras, end_column=max_c
                                 )
-                            altura_padrao = aba_modelo_original.row_dimensions[linha_inicio_dados].height
-                            if altura_padrao:
-                                for r_nova in range(linha_total_modelo, linha_total_modelo + linhas_extras):
-                                    aba_pronta.row_dimensions[r_nova].height = altura_padrao
+
+                            # Garante altura normal nas linhas de atendimento e desloca as alturas do rodapé (ex: linha 32 -> 32 + extras)
+                            altura_linha_dados = aba_modelo_original.row_dimensions[linha_inicio_dados].height or 15.75
+                            for r_dados in range(linha_inicio_dados, linha_total_modelo + linhas_extras):
+                                aba_pronta.row_dimensions[r_dados].height = altura_linha_dados
+
+                            for r_antiga, alt in alturas_inferiores.items():
+                                aba_pronta.row_dimensions[r_antiga + linhas_extras].height = alt
 
                         nova_linha_total = linha_total_modelo + linhas_extras
 
