@@ -19,6 +19,7 @@ from PIL import Image as PILImage
 MODELO_PADRAO_NOME = "MODELOLISTA.xlsx"
 MODELO_UNIMED_VITORIA_NOME = "MODELO_UNIMED_VITORIA.xlsx"
 MODELO_UNIMED_VITORIA_RESP_NOME = "MODELO_UNIMED_VITORIA_RESP.xlsx"
+MODELO_UNIMED_CNU_NOME = "MODELO_UNIMED_CNU.xlsx"
 MODELO_DESPERTARE_NOME = "ModeloDespertare.docx"
 ARQUIVO_TUSS_PADRAO = "CODIGOS TUSS PADRÃO.txt"
 ARQUIVO_UNIDADES = "unidades.json"
@@ -186,7 +187,7 @@ def processar_placeholders_e_limpar_x(aba, paciente, especialidade, profissional
                 elif r >= linha_inicio_dados and (valor.strip().lower() == 'x' or valor.strip() == '[]'):
                     celula.value = ""
 
-def processar_placeholders_unimed_vitoria(aba, paciente, especialidade, profissional, cartao, senha, dados_unidade, mes_num):
+def processar_placeholders_tabela_horarios_separados(aba, paciente, especialidade, profissional, cartao, senha, dados_unidade, mes_num):
     substituicoes = obter_dicionario_substituicoes(
         paciente, especialidade, profissional, cartao, senha, dados_unidade, mes_num
     )
@@ -218,7 +219,7 @@ def extrair_minutos_intervalo(h_str):
             pass
     return None
 
-def unificar_horarios_seguidos(horarios_lista):
+def unificar_horarios_seguidos(horarios_lista, retornar_tuplas=False):
     if not horarios_lista: return []
 
     intervalos = []
@@ -246,12 +247,14 @@ def unificar_horarios_seguidos(horarios_lista):
             else:
                 unificados.append(item)
 
+    if retornar_tuplas:
+        return [(x['str_ini'], x['str_fim']) for x in unificados]
     return [f"{x['str_ini']} às {x['str_fim']}" for x in unificados]
 
 def expandir_horarios_redondos(horarios_lista):
     """
-    Não unifica horários. Cada sessão é convertida em blocos individuais
-    de 1 hora cheia/redonda.
+    Exclusivo Unimed Vitória: Não unifica horários. Cada sessão é convertida
+    em blocos individuais de 1 hora cheia/redonda.
     """
     if not horarios_lista: return []
 
@@ -286,13 +289,15 @@ def data_por_extenso(data_obj):
         return ""
     return f"{data_obj.day} de {MESES_PT[data_obj.month]} de {data_obj.year}"
 
-def gerar_workbook_unimed_vitoria(
+def gerar_workbook_horarios_separados(
     wb_modelo, especialidades_encontradas, profissionais, grade_horarios,
-    ano, mes, feriados_br, paciente, cartao, senha_digitada, dados_unidade_atual
+    ano, mes, feriados_br, paciente, cartao, senha_digitada, dados_unidade_atual,
+    forcar_horas_redondas=False
 ):
     """
-    Motor dedicado da Unimed Vitória. Funciona tanto para o modelo da Clínica (com valores e TOTAL)
-    quanto para o modelo dos Responsáveis (sem valores).
+    Motor compartilhado por Unimed Vitória (Clínica / Responsáveis) e Unimed CNU.
+    - Se forcar_horas_redondas=True (Unimed Vitória): quebra em blocos de 1h cheia sem juntar.
+    - Se forcar_horas_redondas=False (Unimed CNU): junta horários seguidos e mantém minutos quebrados.
     """
     aba_modelo_original = wb_modelo.worksheets[0]
 
@@ -304,36 +309,43 @@ def gerar_workbook_unimed_vitoria(
             except Exception:
                 pass
 
-    # Detecta se o modelo possui colunas de valor/TOTAL ou se termina direto na declaração
-    tem_valores = False
-    for c in range(1, aba_modelo_original.max_column + 1):
-        cab = aba_modelo_original.cell(row=16, column=c).value
-        if isinstance(cab, str) and ("VALOR" in cab.upper() or "TOTAL" in cab.upper()):
-            tem_valores = True
-            break
-
+    # Localiza linha inicial ([Data] na coluna C) e detecta o cabeçalho da tabela (1 linha acima)
     linha_inicio_dados = 17
-    linha_fim_tabela_modelo = None
-
     for r in range(1, aba_modelo_original.max_row + 1):
         cel_c = aba_modelo_original.cell(row=r, column=3).value
         if isinstance(cel_c, str) and "[DATA]" in cel_c.upper():
             linha_inicio_dados = r
+            break
 
-        if r > linha_inicio_dados and linha_fim_tabela_modelo is None:
-            cel_h = aba_modelo_original.cell(row=r, column=8).value
-            cel_b = aba_modelo_original.cell(row=r, column=2).value
-            # No modelo Clínica, a tabela acaba na linha 'TOTAL' (col H). No Responsável, na 'Declaro...' (col B).
-            if isinstance(cel_h, str) and "TOTAL" in cel_h.upper():
-                linha_fim_tabela_modelo = r
-            elif isinstance(cel_b, str) and "DECLARO" in cel_b.upper():
-                linha_fim_tabela_modelo = r
+    linha_cabecalho = linha_inicio_dados - 1
 
-    if linha_fim_tabela_modelo is None:
-        linha_fim_tabela_modelo = 31 if tem_valores else 34
+    # Detecta se o modelo possui colunas de valor/TOTAL (Unimed Vitória Clínica)
+    tem_valores = False
+    for c in range(1, aba_modelo_original.max_column + 1):
+        cab = aba_modelo_original.cell(row=linha_cabecalho, column=c).value
+        if isinstance(cab, str) and ("VALOR" in cab.upper() or "TOTAL" in cab.upper()):
+            tem_valores = True
+            break
 
-    capacidade_modelo = linha_fim_tabela_modelo - linha_inicio_dados
-    col_limite_tabela = 10 if tem_valores else 8  # Col B..I (10) vs Col B..G (8)
+    # Detecta onde termina a tabela de itens (linha do TOTAL ou a linha imediatamente acima da Declaração)
+    linha_insercao_fim = None
+    for r in range(linha_inicio_dados + 1, aba_modelo_original.max_row + 1):
+        cel_h = aba_modelo_original.cell(row=r, column=8).value
+        cel_b = aba_modelo_original.cell(row=r, column=2).value
+        if isinstance(cel_h, str) and "TOTAL" in cel_h.upper():
+            linha_insercao_fim = r
+            break
+        elif isinstance(cel_b, str) and "DECLARO" in cel_b.upper():
+            # Se houver uma linha em branco separando a tabela da declaração (como no CNU), insere antes dela
+            val_anterior = aba_modelo_original.cell(row=r - 1, column=2).value
+            linha_insercao_fim = (r - 1) if val_anterior is None else r
+            break
+
+    if linha_insercao_fim is None:
+        linha_insercao_fim = 31
+
+    capacidade_modelo = linha_insercao_fim - linha_inicio_dados
+    col_limite_tabela = 10  # Coluna B (2) até Coluna I (9)
 
     wb_novo = openpyxl.Workbook()
     default_sheet = wb_novo.active
@@ -351,7 +363,10 @@ def gerar_workbook_unimed_vitoria(
                 dias_dessa_espec[dia_sem].append(item['horario'])
 
         for dia_sem in dias_dessa_espec:
-            dias_dessa_espec[dia_sem] = expandir_horarios_redondos(dias_dessa_espec[dia_sem])
+            if forcar_horas_redondas:
+                dias_dessa_espec[dia_sem] = expandir_horarios_redondos(dias_dessa_espec[dia_sem])
+            else:
+                dias_dessa_espec[dia_sem] = unificar_horarios_seguidos(dias_dessa_espec[dia_sem], retornar_tuplas=True)
 
         datas_mes = []
         data_atual = date(ano, mes, 1)
@@ -377,7 +392,7 @@ def gerar_workbook_unimed_vitoria(
             imagens_cache=imagens_cache
         )
 
-        processar_placeholders_unimed_vitoria(
+        processar_placeholders_tabela_horarios_separados(
             aba_pronta, paciente, espec, nome_profissional_limpo, 
             cartao, senha_digitada, dados_unidade_atual, mes
         )
@@ -387,17 +402,17 @@ def gerar_workbook_unimed_vitoria(
         if linhas_extras > 0:
             mesclagens_inferiores = []
             for rng in list(aba_pronta.merged_cells.ranges):
-                if rng.min_row >= linha_fim_tabela_modelo:
+                if rng.min_row >= linha_insercao_fim:
                     mesclagens_inferiores.append((rng.min_row, rng.min_col, rng.max_row, rng.max_col))
                     aba_pronta.unmerge_cells(str(rng))
 
             max_row_antes = aba_pronta.max_row
             alturas_inferiores = {
                 r: aba_modelo_original.row_dimensions[r].height
-                for r in range(linha_fim_tabela_modelo, max_row_antes + 1)
+                for r in range(linha_insercao_fim, max_row_antes + 1)
             }
 
-            aba_pronta.insert_rows(linha_fim_tabela_modelo, amount=linhas_extras)
+            aba_pronta.insert_rows(linha_insercao_fim, amount=linhas_extras)
 
             for min_r, min_c, max_r, max_c in mesclagens_inferiores:
                 aba_pronta.merge_cells(
@@ -406,13 +421,13 @@ def gerar_workbook_unimed_vitoria(
                 )
 
             altura_linha_dados = aba_modelo_original.row_dimensions[linha_inicio_dados].height or 15.75
-            for r_dados in range(linha_inicio_dados, linha_fim_tabela_modelo + linhas_extras):
+            for r_dados in range(linha_inicio_dados, linha_insercao_fim + linhas_extras):
                 aba_pronta.row_dimensions[r_dados].height = altura_linha_dados
 
             for r_antiga, alt in alturas_inferiores.items():
                 aba_pronta.row_dimensions[r_antiga + linhas_extras].height = alt
 
-        nova_linha_fim_tabela = linha_fim_tabela_modelo + linhas_extras
+        nova_linha_fim_tabela = linha_insercao_fim + linhas_extras
 
         estilos_colunas = {col: aba_modelo_original.cell(row=linha_inicio_dados, column=col) for col in range(2, col_limite_tabela)}
         local_padrao = aba_modelo_original.cell(row=linha_inicio_dados, column=4).value or "CLÍNICA "
@@ -498,13 +513,14 @@ with col_unidade:
 with col_plano:
     tipo_plano = st.selectbox(
         "Selecione o Plano de Saúde:", 
-        options=["Unimed Brasil", "Unimed Vitória", "Leve Saúde (Em breve)", "Assim Saúde (Em breve)", "Despertare"],
+        options=["Unimed Brasil", "Unimed Vitória", "Unimed CNU", "Leve Saúde (Em breve)", "Assim Saúde (Em breve)", "Despertare"],
         index=0
     )
 
 # Identificação da Rota
 is_docx_plan = "Despertare" in tipo_plano
 is_unimed_vitoria = "Unimed Vitória" in tipo_plano
+is_unimed_cnu = "Unimed CNU" in tipo_plano
 
 if is_docx_plan:
     tem_modelo_local = os.path.exists(MODELO_DESPERTARE_NOME)
@@ -516,6 +532,10 @@ elif is_unimed_vitoria:
     tem_modelo_local = tem_modelo_clinica and tem_modelo_resp
     tipo_arquivo_permitido = ["xlsx"]
     nome_modelo_alvo = f"{MODELO_UNIMED_VITORIA_NOME} e {MODELO_UNIMED_VITORIA_RESP_NOME}"
+elif is_unimed_cnu:
+    tem_modelo_local = os.path.exists(MODELO_UNIMED_CNU_NOME)
+    tipo_arquivo_permitido = ["xlsx"]
+    nome_modelo_alvo = MODELO_UNIMED_CNU_NOME
 else:
     tem_modelo_local = os.path.exists(MODELO_PADRAO_NOME)
     tipo_arquivo_permitido = ["xlsx"]
@@ -525,9 +545,10 @@ col1, col2 = st.columns(2)
 mes = col1.number_input("Mês da Lista", min_value=1, max_value=12, value=datetime.now().month)
 ano = col2.number_input("Ano da Lista", min_value=2020, max_value=2100, value=datetime.now().year)
 
+usa_senha = not (is_docx_plan or is_unimed_vitoria or is_unimed_cnu)
 senha_digitada = st.text_input(
     "Senha da Guia (opcional):", 
-    placeholder="Digite a senha para preencher o documento" if (not is_docx_plan and not is_unimed_vitoria) else "Não se aplica a este modelo"
+    placeholder="Digite a senha para preencher o documento" if usa_senha else "Não se aplica a este modelo"
 )
 
 st.divider()
@@ -566,7 +587,7 @@ if arquivo_grade:
     except Exception:
         pass
 
-if especialidades_pre_encontradas and not is_docx_plan and not is_unimed_vitoria:
+if especialidades_pre_encontradas and usa_senha:
     inserir_tuss = st.checkbox("Deseja inserir ou revisar os códigos TUSS?")
     if inserir_tuss:
         mensagem_tuss = "Digite o código TUSS correspondente."
@@ -610,7 +631,6 @@ else:
 # ==========================================
 
 if st.button("Gerar Lista de Presença", type="primary"):
-    # Limpa downloads anteriores ao iniciar uma nova geração
     st.session_state.pop("arquivos_gerados", None)
 
     modelos_vitoria_ok = (
@@ -852,14 +872,16 @@ if st.button("Gerar Lista de Presença", type="primary"):
                         data_only=False
                     )
 
-                    buffer_clinica = gerar_workbook_unimed_vitoria(
+                    buffer_clinica = gerar_workbook_horarios_separados(
                         wb_modelo_clinica, especialidades_encontradas, profissionais, grade_horarios,
-                        ano, mes, feriados_br, paciente, cartao, senha_digitada, dados_unidade_atual
+                        ano, mes, feriados_br, paciente, cartao, senha_digitada, dados_unidade_atual,
+                        forcar_horas_redondas=True
                     )
 
-                    buffer_resp = gerar_workbook_unimed_vitoria(
+                    buffer_resp = gerar_workbook_horarios_separados(
                         wb_modelo_resp, especialidades_encontradas, profissionais, grade_horarios,
-                        ano, mes, feriados_br, paciente, cartao, senha_digitada, dados_unidade_atual
+                        ano, mes, feriados_br, paciente, cartao, senha_digitada, dados_unidade_atual,
+                        forcar_horas_redondas=True
                     )
 
                     st.session_state["arquivos_gerados"] = [
@@ -879,7 +901,32 @@ if st.button("Gerar Lista de Presença", type="primary"):
 
 
                 # ==========================================
-                # ROTA 3: GERAÇÃO EXCEL - UNIMED BRASIL
+                # ROTA 3: GERAÇÃO EXCEL - UNIMED CNU
+                # ==========================================
+                elif is_unimed_cnu:
+                    wb_modelo_cnu = openpyxl.load_workbook(
+                        arquivo_modelo if arquivo_modelo is not None else MODELO_UNIMED_CNU_NOME,
+                        data_only=False
+                    )
+
+                    buffer_cnu = gerar_workbook_horarios_separados(
+                        wb_modelo_cnu, especialidades_encontradas, profissionais, grade_horarios,
+                        ano, mes, feriados_br, paciente, cartao, senha_digitada, dados_unidade_atual,
+                        forcar_horas_redondas=False
+                    )
+
+                    st.session_state["arquivos_gerados"] = [
+                        {
+                            "label": "⬇️ Baixar Lista Pronta (Unimed CNU)",
+                            "data": buffer_cnu.getvalue(),
+                            "file_name": f"{paciente} Listas Unimed CNU.xlsx",
+                            "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                        }
+                    ]
+
+
+                # ==========================================
+                # ROTA 4: GERAÇÃO EXCEL - UNIMED BRASIL
                 # ==========================================
                 else:
                     tuss_padrao_dit = carregar_tuss_padrao()
