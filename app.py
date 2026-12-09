@@ -8,6 +8,7 @@ import re
 import io
 import os
 import json
+import math
 import openpyxl
 from openpyxl.cell.cell import MergedCell
 from copy import copy, deepcopy
@@ -202,30 +203,32 @@ def processar_placeholders_unimed_vitoria(aba, paciente, especialidade, profissi
                         novo_valor = re.compile(re.escape(ph), re.IGNORECASE).sub(str(val_sub), novo_valor)
                 celula.value = novo_valor
 
-def unificar_horarios_seguidos(horarios_lista, retornar_tuplas=False):
+def extrair_minutos_intervalo(h_str):
+    padrao = r'([0-2]?\d)(?::([0-5]\d)|[hH]([0-5]\d)?)'
+    matches = list(re.finditer(padrao, h_str))
+    if len(matches) >= 2:
+        try:
+            h1 = int(matches[0].group(1))
+            m1 = int(matches[0].group(2) or matches[0].group(3) or 0)
+            h2 = int(matches[1].group(1))
+            m2 = int(matches[1].group(2) or matches[1].group(3) or 0)
+            return (h1 * 60 + m1, h2 * 60 + m2)
+        except ValueError:
+            pass
+    return None
+
+def unificar_horarios_seguidos(horarios_lista):
     if not horarios_lista: return []
-    
-    def parse_tempo_para_minutos(h_str):
-        padrao = r'([0-2]?\d)(?::([0-5]\d)|[hH]([0-5]\d)?)'
-        matches = list(re.finditer(padrao, h_str))
-        if len(matches) >= 2:
-            try:
-                h1 = int(matches[0].group(1))
-                m1 = int(matches[0].group(2) or matches[0].group(3) or 0)
-                h2 = int(matches[1].group(1))
-                m2 = int(matches[1].group(2) or matches[1].group(3) or 0)
-                return (h1 * 60 + m1, h2 * 60 + m2, f"{h1:02d}:{m1:02d}", f"{h2:02d}:{m2:02d}")
-            except ValueError:
-                pass
-        return (0, 0, "00:00", "00:00")
 
     intervalos = []
     for h in horarios_lista:
-        min_inicio, min_fim, str_inicio, str_fim = parse_tempo_para_minutos(h)
-        if str_inicio != "00:00" or str_fim != "00:00":
+        res = extrair_minutos_intervalo(h)
+        if res:
+            min_inicio, min_fim = res
             intervalos.append({
                 'min_ini': min_inicio, 'min_fim': min_fim,
-                'str_ini': str_inicio, 'str_fim': str_fim
+                'str_ini': f"{min_inicio // 60:02d}:{min_inicio % 60:02d}",
+                'str_fim': f"{min_fim // 60:02d}:{min_fim % 60:02d}"
             })
 
     intervalos.sort(key=lambda x: x['min_ini'])
@@ -242,9 +245,44 @@ def unificar_horarios_seguidos(horarios_lista, retornar_tuplas=False):
             else:
                 unificados.append(item)
 
-    if retornar_tuplas:
-        return [(x['str_ini'], x['str_fim']) for x in unificados]
     return [f"{x['str_ini']} às {x['str_fim']}" for x in unificados]
+
+def expandir_horarios_redondos(horarios_lista):
+    """
+    Não unifica horários. Cada sessão é convertida em blocos individuais
+    de 1 hora cheia/redonda (ex: 14:00-14:50 vira 14:00-15:00;
+    14:50-15:40 vira 15:00-16:00; 14:00-16:00 vira 14:00-15:00 e 15:00-16:00).
+    """
+    if not horarios_lista: return []
+
+    intervalos = []
+    for h in horarios_lista:
+        res = extrair_minutos_intervalo(h)
+        if res:
+            intervalos.append(res)
+
+    intervalos.sort(key=lambda x: x[0])
+    blocos_redondos = []
+    ultimo_fim_alocado = -1
+
+    for min_ini, min_fim in intervalos:
+        duracao = max(1, min_fim - min_ini)
+        # Se a sessão tiver ~50min conta 1 bloco; se tiver ~100-120min conta 2 blocos, etc.
+        qtd_horas = max(1, round(duracao / 60))
+
+        # Arredonda o início para a hora cheia mais próxima (ex: 14:50 -> 15:00; 14:00 -> 14:00)
+        hora_ini = round(min_ini / 60)
+        # Evita sobreposição caso a sessão anterior tenha sido arredondada para a mesma hora
+        if hora_ini * 60 < ultimo_fim_alocado:
+            hora_ini = ultimo_fim_alocado // 60
+
+        for _ in range(qtd_horas):
+            hora_fim = hora_ini + 1
+            blocos_redondos.append((f"{hora_ini:02d}:00", f"{hora_fim:02d}:00"))
+            hora_ini = hora_fim
+            ultimo_fim_alocado = hora_fim * 60
+
+    return blocos_redondos
 
 def data_por_extenso(data_obj):
     if not data_obj:
@@ -619,13 +657,18 @@ if st.button("Gerar Lista de Presença", type="primary"):
                                 imagens_cache.append(img._data())
                             except: pass
 
-                    # Localiza dinamicamente a linha onde começa a tabela ([Data] na coluna C)
+                    # Localiza dinamicamente a linha onde começa a tabela ([Data] na coluna C) e a linha do TOTAL
                     linha_inicio_dados = 17
+                    linha_total_modelo = 31
                     for r in range(1, aba_modelo_original.max_row + 1):
-                        cel_valor = aba_modelo_original.cell(row=r, column=3).value
-                        if isinstance(cel_valor, str) and "[DATA]" in cel_valor.upper():
+                        cel_c = aba_modelo_original.cell(row=r, column=3).value
+                        if isinstance(cel_c, str) and "[DATA]" in cel_c.upper():
                             linha_inicio_dados = r
-                            break
+                        cel_h = aba_modelo_original.cell(row=r, column=8).value
+                        if isinstance(cel_h, str) and "TOTAL" in cel_h.upper():
+                            linha_total_modelo = r
+
+                    capacidade_modelo = linha_total_modelo - linha_inicio_dados
 
                     wb_novo = openpyxl.Workbook()
                     default_sheet = wb_novo.active
@@ -642,8 +685,9 @@ if st.button("Gerar Lista de Presença", type="primary"):
                                     dias_dessa_espec[dia_sem] = []
                                 dias_dessa_espec[dia_sem].append(item['horario'])
 
+                        # NÃO unifica horários: expande cada hora corrida em bloco redondo de 1h
                         for dia_sem in dias_dessa_espec:
-                            dias_dessa_espec[dia_sem] = unificar_horarios_seguidos(dias_dessa_espec[dia_sem], retornar_tuplas=True)
+                            dias_dessa_espec[dia_sem] = expandir_horarios_redondos(dias_dessa_espec[dia_sem])
 
                         datas_mes = []
                         data_atual = date(ano, mes, 1)
@@ -674,21 +718,41 @@ if st.button("Gerar Lista de Presença", type="primary"):
                             cartao, senha_digitada, dados_unidade_atual, mes
                         )
 
-                        # Guarda estilos e valores padrão da primeira linha de dados (linha 17)
-                        estilos_colunas = {col: aba_modelo_original.cell(row=linha_inicio_dados, column=col) for col in range(3, 10)}
+                        # Se houver mais sessões do que as linhas do modelo, insere linhas extras antes do TOTAL
+                        linhas_extras = max(0, len(datas_mes) - capacidade_modelo)
+                        if linhas_extras > 0:
+                            # Salva mesclagens que ficam abaixo da tabela (ex: linha da assinatura)
+                            mesclagens_inferiores = []
+                            for rng in list(aba_pronta.merged_cells.ranges):
+                                if rng.min_row >= linha_total_modelo:
+                                    mesclagens_inferiores.append((rng.min_row, rng.min_col, rng.max_row, rng.max_col))
+                                    aba_pronta.unmerge_cells(str(rng))
+
+                            aba_pronta.insert_rows(linha_total_modelo, amount=linhas_extras)
+
+                            # Restaura mesclagens deslocadas e altura das linhas
+                            for min_r, min_c, max_r, max_c in mesclagens_inferiores:
+                                aba_pronta.merge_cells(
+                                    start_row=min_r + linhas_extras, start_column=min_c,
+                                    end_row=max_r + linhas_extras, end_column=max_c
+                                )
+                            altura_padrao = aba_modelo_original.row_dimensions[linha_inicio_dados].height
+                            if altura_padrao:
+                                for r_nova in range(linha_total_modelo, linha_total_modelo + linhas_extras):
+                                    aba_pronta.row_dimensions[r_nova].height = altura_padrao
+
+                        nova_linha_total = linha_total_modelo + linhas_extras
+
+                        # Guarda estilos (colunas B até I) e valores padrão da primeira linha de dados (linha 17)
+                        estilos_colunas = {col: aba_modelo_original.cell(row=linha_inicio_dados, column=col) for col in range(2, 10)}
                         local_padrao = aba_modelo_original.cell(row=linha_inicio_dados, column=4).value or "CLÍNICA "
                         valor_padrao = aba_modelo_original.cell(row=linha_inicio_dados, column=8).value
 
-                        # Preenche os atendimentos nas linhas disponíveis (até o limite antes do TOTAL)
+                        # Preenche os atendimentos e atualiza a numeração sequencial na coluna ITEM (Coluna B)
                         for idx, registro in enumerate(datas_mes):
                             linha_atual = linha_inicio_dados + idx
-                            
-                            # Para antes de sobrescrever a linha de TOTAL caso haja mais de 14 sessões
-                            val_h = aba_pronta.cell(row=linha_atual, column=8).value
-                            if isinstance(val_h, str) and "TOTAL" in val_h.upper():
-                                st.warning(f"⚠️ A especialidade '{espec}' possui {len(datas_mes)} sessões, excedendo as 14 linhas do modelo Unimed Vitória.")
-                                break
 
+                            escrever_celula_segura(aba_pronta, linha_atual, 2, float(idx + 1))             # Coluna B: ITEM (1, 2, 3...)
                             escrever_celula_segura(aba_pronta, linha_atual, 3, registro["Data"])          # Coluna C: [Data]
                             escrever_celula_segura(aba_pronta, linha_atual, 4, local_padrao)              # Coluna D: Local de Atendimento
                             escrever_celula_segura(aba_pronta, linha_atual, 5, registro["Hora_Inicio"])   # Coluna E: [Hora_Inicio]
@@ -698,16 +762,18 @@ if st.button("Gerar Lista de Presença", type="primary"):
                             if valor_padrao is not None:
                                 escrever_celula_segura(aba_pronta, linha_atual, 8, valor_padrao)          # Coluna H: Valor por Sessão
 
-                            for col in range(3, 10):
+                            for col in range(2, 10):
                                 celula_atual = aba_pronta.cell(row=linha_atual, column=col)
                                 if not isinstance(celula_atual, MergedCell):
                                     copiar_estilos_celula(estilos_colunas[col], celula_atual)
                             
-                            if aba_pronta.cell(row=linha_atual, column=9).value is None:
-                                escrever_celula_segura(aba_pronta, linha_atual, 9, f"=H{linha_atual}")
+                            escrever_celula_segura(aba_pronta, linha_atual, 9, f"=H{linha_atual}")
 
-                        # Limpa apenas os placeholders residuais nas linhas vazias da tabela (sem apagar bordas nem fórmulas)
-                        for r in range(linha_inicio_dados + len(datas_mes), aba_pronta.max_row + 1):
+                        # Atualiza a fórmula do TOTAL para somar até a última linha (incluindo as linhas extras)
+                        escrever_celula_segura(aba_pronta, nova_linha_total, 9, f"=SUM(I{linha_inicio_dados}:I{nova_linha_total - 1})")
+
+                        # Limpa placeholders residuais nas linhas vazias antes do TOTAL (caso haja menos de 14 sessões)
+                        for r in range(linha_inicio_dados + len(datas_mes), nova_linha_total):
                             for col in range(3, 8):
                                 celula_vazia = aba_pronta.cell(row=r, column=col)
                                 if not isinstance(celula_vazia, MergedCell) and isinstance(celula_vazia.value, str):
