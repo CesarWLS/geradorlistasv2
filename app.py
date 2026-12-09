@@ -70,6 +70,8 @@ def limpar_especialidade(texto):
         "NUTRI": "Nutrição",
         "MUSICA": "Musicoterapia",
         "MÚSICA": "Musicoterapia",
+        "MUS": "Musicoterapia",
+        "PSI": "Psicologia",
         "ABA": "Psicologia ABA"
     }
     return abreviacoes.get(texto_limpo.upper(), texto_limpo)
