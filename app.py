@@ -336,7 +336,6 @@ def gerar_workbook_horarios_separados(
             linha_insercao_fim = r
             break
         elif isinstance(cel_b, str) and "DECLARO" in cel_b.upper():
-            # Se houver uma linha em branco separando a tabela da declaração (como no CNU), insere antes dela
             val_anterior = aba_modelo_original.cell(row=r - 1, column=2).value
             linha_insercao_fim = (r - 1) if val_anterior is None else r
             break
@@ -396,6 +395,12 @@ def gerar_workbook_horarios_separados(
             aba_pronta, paciente, espec, nome_profissional_limpo, 
             cartao, senha_digitada, dados_unidade_atual, mes
         )
+
+        # Ajusta automaticamente a largura da coluna G (NOME DO PROFISSIONAL) conforme o tamanho do nome
+        largura_original_g = aba_modelo_original.column_dimensions['G'].width or 25
+        texto_cabecalho_g = str(aba_modelo_original.cell(row=linha_cabecalho, column=7).value or "NOME DO PROFISSIONAL")
+        largura_necessaria_g = max(len(nome_profissional_limpo), len(texto_cabecalho_g)) * 1.15 + 4
+        aba_pronta.column_dimensions['G'].width = max(largura_original_g, largura_necessaria_g)
 
         # Insere linhas extras caso o mês tenha mais sessões que a capacidade padrão do modelo
         linhas_extras = max(0, len(datas_mes) - capacidade_modelo)
