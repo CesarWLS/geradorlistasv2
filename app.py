@@ -16,13 +16,20 @@ from PIL import Image as PILImage
 
 # Nomes exatos dos arquivos que devem estar na mesma pasta
 MODELO_PADRAO_NOME = "MODELOLISTA.xlsx"
+MODELO_UNIMED_VITORIA_NOME = "MODELO_UNIMED_VITORIA.xlsx"
 MODELO_DESPERTARE_NOME = "ModeloDespertare.docx"
 ARQUIVO_TUSS_PADRAO = "CODIGOS TUSS PADRÃO.txt"
 ARQUIVO_UNIDADES = "unidades.json"
 ARQUIVO_LOGO = "Logo.png"
 
-# Nova Expressão Regular flexível (Lê "17:00", "17h", "17H", "17h50" e separadores como "-", "às", "as")
+# Expressão Regular flexível (Lê "17:00", "17h", "17H", "17h50" e separadores como "-", "às", "as")
 PADRAO_BUSCA_HORARIO = r'(?:[0-2]?\d)(?::[0-5]\d|[hH](?:[0-5]\d)?)\s*(?:às|as|-|–|—)\s*(?:[0-2]?\d)(?::[0-5]\d|[hH](?:[0-5]\d)?)'
+
+MESES_PT = {
+    1: "Janeiro", 2: "Fevereiro", 3: "Março", 4: "Abril",
+    5: "Maio", 6: "Junho", 7: "Julho", 8: "Agosto",
+    9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro"
+}
 
 # ==========================================
 # FUNÇÕES AUXILIARES E DE FORMATAÇÃO
@@ -126,13 +133,14 @@ def escrever_celula_segura(aba, row, column, value):
     if not isinstance(celula, MergedCell):
         celula.value = value
 
-def processar_placeholders_e_limpar_x(aba, paciente, especialidade, profissional, cartao, senha, dados_unidade, linha_inicio_dados):
+def obter_dicionario_substituicoes(paciente, especialidade, profissional, cartao, senha, dados_unidade, mes_num):
     unidade_nome = dados_unidade.get("UNIDADE", "")
     cnpj = dados_unidade.get("CNPJ", "")
     prestador = dados_unidade.get("PRESTADOR", "")
     endereco = dados_unidade.get("ENDERECO", dados_unidade.get("ENDEREÇO", ""))
+    mes_extenso = MESES_PT.get(mes_num, "")
 
-    substituicoes = {
+    return {
         "[PACIENTE]": paciente,
         "[ESPECIALIDADE]": especialidade,
         "[TERAPIA]": especialidade,
@@ -147,8 +155,15 @@ def processar_placeholders_e_limpar_x(aba, paciente, especialidade, profissional
         "[CNPJ]": cnpj,
         "[PRESTADOR]": prestador,
         "[ENDERECO]": endereco,
-        "[ENDEREÇO]": endereco
+        "[ENDEREÇO]": endereco,
+        "[MÊS]": mes_extenso,
+        "[MES]": mes_extenso
     }
+
+def processar_placeholders_e_limpar_x(aba, paciente, especialidade, profissional, cartao, senha, dados_unidade, mes_num, linha_inicio_dados):
+    substituicoes = obter_dicionario_substituicoes(
+        paciente, especialidade, profissional, cartao, senha, dados_unidade, mes_num
+    )
 
     for r in range(1, aba.max_row + 1):
         for c in range(1, aba.max_column + 1):
@@ -169,7 +184,25 @@ def processar_placeholders_e_limpar_x(aba, paciente, especialidade, profissional
                 elif r >= linha_inicio_dados and (valor.strip().lower() == 'x' or valor.strip() == '[]'):
                     celula.value = ""
 
-def unificar_horarios_seguidos(horarios_lista):
+def processar_placeholders_unimed_vitoria(aba, paciente, especialidade, profissional, cartao, senha, dados_unidade, mes_num):
+    substituicoes = obter_dicionario_substituicoes(
+        paciente, especialidade, profissional, cartao, senha, dados_unidade, mes_num
+    )
+
+    for r in range(1, aba.max_row + 1):
+        for c in range(1, aba.max_column + 1):
+            celula = aba.cell(row=r, column=c)
+            if isinstance(celula, MergedCell): continue
+
+            valor = celula.value
+            if isinstance(valor, str):
+                novo_valor = valor
+                for ph, val_sub in substituicoes.items():
+                    if ph in novo_valor.upper():
+                        novo_valor = re.compile(re.escape(ph), re.IGNORECASE).sub(str(val_sub), novo_valor)
+                celula.value = novo_valor
+
+def unificar_horarios_seguidos(horarios_lista, retornar_tuplas=False):
     if not horarios_lista: return []
     
     def parse_tempo_para_minutos(h_str):
@@ -209,17 +242,14 @@ def unificar_horarios_seguidos(horarios_lista):
             else:
                 unificados.append(item)
 
+    if retornar_tuplas:
+        return [(x['str_ini'], x['str_fim']) for x in unificados]
     return [f"{x['str_ini']} às {x['str_fim']}" for x in unificados]
 
 def data_por_extenso(data_obj):
     if not data_obj:
         return ""
-    meses = {
-        1: "Janeiro", 2: "Fevereiro", 3: "Março", 4: "Abril",
-        5: "Maio", 6: "Junho", 7: "Julho", 8: "Agosto",
-        9: "Setembro", 10: "Outubro", 11: "Novembro", 12: "Dezembro"
-    }
-    return f"{data_obj.day} de {meses[data_obj.month]} de {data_obj.year}"
+    return f"{data_obj.day} de {MESES_PT[data_obj.month]} de {data_obj.year}"
 
 
 # ==========================================
@@ -258,17 +288,22 @@ with col_unidade:
 with col_plano:
     tipo_plano = st.selectbox(
         "Selecione o Plano de Saúde:", 
-        options=["Unimed Brasil", "Leve Saúde (Em breve)", "Assim Saúde (Em breve)", "Despertare"],
+        options=["Unimed Brasil", "Unimed Vitória", "Leve Saúde (Em breve)", "Assim Saúde (Em breve)", "Despertare"],
         index=0
     )
 
-# Lógica de Adaptação Dinâmica de Interface
+# Identificação da Rota
 is_docx_plan = "Despertare" in tipo_plano
+is_unimed_vitoria = "Unimed Vitória" in tipo_plano
 
 if is_docx_plan:
     tem_modelo_local = os.path.exists(MODELO_DESPERTARE_NOME)
     tipo_arquivo_permitido = ["docx"]
     nome_modelo_alvo = MODELO_DESPERTARE_NOME
+elif is_unimed_vitoria:
+    tem_modelo_local = os.path.exists(MODELO_UNIMED_VITORIA_NOME)
+    tipo_arquivo_permitido = ["xlsx"]
+    nome_modelo_alvo = MODELO_UNIMED_VITORIA_NOME
 else:
     tem_modelo_local = os.path.exists(MODELO_PADRAO_NOME)
     tipo_arquivo_permitido = ["xlsx"]
@@ -278,7 +313,10 @@ col1, col2 = st.columns(2)
 mes = col1.number_input("Mês da Lista", min_value=1, max_value=12, value=datetime.now().month)
 ano = col2.number_input("Ano da Lista", min_value=2020, max_value=2100, value=datetime.now().year)
 
-senha_digitada = st.text_input("Senha da Guia (opcional):", placeholder="Digite a senha para preencher o documento" if not is_docx_plan else "Não se aplica ao modelo DOCX")
+senha_digitada = st.text_input(
+    "Senha da Guia (opcional):", 
+    placeholder="Digite a senha para preencher o documento" if (not is_docx_plan and not is_unimed_vitoria) else "Não se aplica a este modelo"
+)
 
 st.divider()
 st.subheader("Anexe os arquivos necessários")
@@ -316,7 +354,7 @@ if arquivo_grade:
     except Exception:
         pass
 
-if especialidades_pre_encontradas and not is_docx_plan:
+if especialidades_pre_encontradas and not is_docx_plan and not is_unimed_vitoria:
     inserir_tuss = st.checkbox("Deseja inserir ou revisar os códigos TUSS?")
     if inserir_tuss:
         mensagem_tuss = "Digite o código TUSS correspondente."
@@ -352,7 +390,7 @@ if st.button("Gerar Lista de Presença", type="primary"):
             try:
                 feriados_br = holidays.Brazil(years=ano)
                 
-                # Leitura da Grade (Idêntica para ambos os métodos)
+                # Leitura da Grade (Idêntica para todos os métodos)
                 doc = docx.Document(arquivo_grade)
                 texto_completo = []
                 for p in doc.paragraphs:
@@ -366,6 +404,14 @@ if st.button("Gerar Lista de Presença", type="primary"):
                 paciente_cru = re.sub(r'^paciente\s*:\s*', '', paciente_cru, flags=re.IGNORECASE)
                 paciente_cru = re.sub(r'^paciente\s+', '', paciente_cru, flags=re.IGNORECASE)
                 paciente = limpar_nome_arquivo(paciente_cru)
+
+                cartao = ""
+                padrao_cartao = re.compile(r'\b(cart(?:ã|a)o|carteirinha|cod(?:igo)?\s*do?\s*cart(?:ã|a)o|n(?:u|o|º)?\s*da?\s*carteirinha)\s*[:-]?\s*(.*)', re.IGNORECASE)
+                for linha in texto_completo:
+                    match_cartao = padrao_cartao.search(linha)
+                    if match_cartao:
+                        cartao = match_cartao.group(2).strip()
+                        break
 
                 profissionais = {}
                 capturando_prof = False
@@ -499,7 +545,6 @@ if st.button("Gerar Lista de Presença", type="primary"):
 
                         doc_limpo = docx.Document(buffer_pos_render)
 
-                        # REMOÇÃO CIRÚRGICA DE ESPAÇOS INTERMEDIÁRIOS
                         idx_data_extenso = -1
                         idx_assinatura = -1
 
@@ -532,7 +577,6 @@ if st.button("Gerar Lista de Presença", type="primary"):
                         buffer_memoria.seek(0)
                         buffers_gerados.append(buffer_memoria)
 
-                    # Costura final em memória
                     if buffers_gerados:
                         master_doc = docx.Document(buffers_gerados[0])
                         composer = Composer(master_doc)
@@ -556,8 +600,142 @@ if st.button("Gerar Lista de Presença", type="primary"):
                             type="primary"
                         )
 
+
                 # ==========================================
-                # ROTA 2: GERAÇÃO EXCEL (UNIMED, ETC)
+                # ROTA 2: GERAÇÃO EXCEL - UNIMED VITÓRIA
+                # ==========================================
+                elif is_unimed_vitoria:
+                    if arquivo_modelo is not None:
+                        wb_modelo = openpyxl.load_workbook(arquivo_modelo, data_only=False)
+                    else:
+                        wb_modelo = openpyxl.load_workbook(MODELO_UNIMED_VITORIA_NOME, data_only=False)
+                    
+                    aba_modelo_original = wb_modelo.worksheets[0]
+
+                    imagens_cache = []
+                    if hasattr(aba_modelo_original, '_images') and aba_modelo_original._images:
+                        for img in aba_modelo_original._images:
+                            try:
+                                imagens_cache.append(img._data())
+                            except: pass
+
+                    # Localiza dinamicamente a linha onde começa a tabela ([Data] na coluna C)
+                    linha_inicio_dados = 17
+                    for r in range(1, aba_modelo_original.max_row + 1):
+                        cel_valor = aba_modelo_original.cell(row=r, column=3).value
+                        if isinstance(cel_valor, str) and "[DATA]" in cel_valor.upper():
+                            linha_inicio_dados = r
+                            break
+
+                    wb_novo = openpyxl.Workbook()
+                    default_sheet = wb_novo.active
+
+                    for espec in especialidades_encontradas:
+                        nome_profissional_completo = profissionais.get(espec.upper(), "Profissional não cadastrado")
+                        nome_profissional_limpo = remover_conselho(nome_profissional_completo)
+
+                        dias_dessa_espec = {}
+                        for item in grade_horarios:
+                            if item['especialidade'] == espec:
+                                dia_sem = item['dia_semana']
+                                if dia_sem not in dias_dessa_espec:
+                                    dias_dessa_espec[dia_sem] = []
+                                dias_dessa_espec[dia_sem].append(item['horario'])
+
+                        for dia_sem in dias_dessa_espec:
+                            dias_dessa_espec[dia_sem] = unificar_horarios_seguidos(dias_dessa_espec[dia_sem], retornar_tuplas=True)
+
+                        datas_mes = []
+                        data_atual = date(ano, mes, 1)
+                        while data_atual.month == mes:
+                            if data_atual.weekday() in dias_dessa_espec:
+                                if data_atual.weekday() in [5, 6] or data_atual in feriados_br:
+                                    data_atual += timedelta(days=1)
+                                    continue
+
+                                for hora_ini, hora_fim in dias_dessa_espec[data_atual.weekday()]:
+                                    datas_mes.append({
+                                        "Data": data_atual.strftime("%d/%m/%Y"),
+                                        "Hora_Inicio": hora_ini,
+                                        "Hora_Fim": hora_fim,
+                                        "Profissional": nome_profissional_limpo
+                                    })
+                            data_atual += timedelta(days=1)
+
+                        nome_aba = limpar_nome_arquivo(espec)[:30] or "Terapia"
+                        
+                        aba_pronta = clonar_aba_com_estilo(
+                            wb_modelo, wb_novo, nome_aba, 
+                            imagens_cache=imagens_cache
+                        )
+
+                        processar_placeholders_unimed_vitoria(
+                            aba_pronta, paciente, espec, nome_profissional_limpo, 
+                            cartao, senha_digitada, dados_unidade_atual, mes
+                        )
+
+                        # Guarda estilos e valores padrão da primeira linha de dados (linha 17)
+                        estilos_colunas = {col: aba_modelo_original.cell(row=linha_inicio_dados, column=col) for col in range(3, 10)}
+                        local_padrao = aba_modelo_original.cell(row=linha_inicio_dados, column=4).value or "CLÍNICA "
+                        valor_padrao = aba_modelo_original.cell(row=linha_inicio_dados, column=8).value
+
+                        # Preenche os atendimentos nas linhas disponíveis (até o limite antes do TOTAL)
+                        for idx, registro in enumerate(datas_mes):
+                            linha_atual = linha_inicio_dados + idx
+                            
+                            # Para antes de sobrescrever a linha de TOTAL caso haja mais de 14 sessões
+                            val_h = aba_pronta.cell(row=linha_atual, column=8).value
+                            if isinstance(val_h, str) and "TOTAL" in val_h.upper():
+                                st.warning(f"⚠️ A especialidade '{espec}' possui {len(datas_mes)} sessões, excedendo as 14 linhas do modelo Unimed Vitória.")
+                                break
+
+                            escrever_celula_segura(aba_pronta, linha_atual, 3, registro["Data"])          # Coluna C: [Data]
+                            escrever_celula_segura(aba_pronta, linha_atual, 4, local_padrao)              # Coluna D: Local de Atendimento
+                            escrever_celula_segura(aba_pronta, linha_atual, 5, registro["Hora_Inicio"])   # Coluna E: [Hora_Inicio]
+                            escrever_celula_segura(aba_pronta, linha_atual, 6, registro["Hora_Fim"])      # Coluna F: [Hora_Fim]
+                            escrever_celula_segura(aba_pronta, linha_atual, 7, registro["Profissional"])  # Coluna G: [Profissional]
+                            
+                            if valor_padrao is not None:
+                                escrever_celula_segura(aba_pronta, linha_atual, 8, valor_padrao)          # Coluna H: Valor por Sessão
+
+                            for col in range(3, 10):
+                                celula_atual = aba_pronta.cell(row=linha_atual, column=col)
+                                if not isinstance(celula_atual, MergedCell):
+                                    copiar_estilos_celula(estilos_colunas[col], celula_atual)
+                            
+                            if aba_pronta.cell(row=linha_atual, column=9).value is None:
+                                escrever_celula_segura(aba_pronta, linha_atual, 9, f"=H{linha_atual}")
+
+                        # Limpa apenas os placeholders residuais nas linhas vazias da tabela (sem apagar bordas nem fórmulas)
+                        for r in range(linha_inicio_dados + len(datas_mes), aba_pronta.max_row + 1):
+                            for col in range(3, 8):
+                                celula_vazia = aba_pronta.cell(row=r, column=col)
+                                if not isinstance(celula_vazia, MergedCell) and isinstance(celula_vazia.value, str):
+                                    if any(tag in celula_vazia.value.upper() for tag in ["[DATA]", "[HORA_INICIO]", "[HORA_FIM]", "[PROFISSIONAL]"]):
+                                        celula_vazia.value = ""
+
+                    if default_sheet in wb_novo.worksheets and len(wb_novo.worksheets) > 1:
+                        wb_novo.remove(default_sheet)
+                    wb_novo.active = 0
+
+                    buffer = io.BytesIO()
+                    wb_novo.save(buffer)
+                    buffer.seek(0)
+                    
+                    nome_arquivo_final = f"{paciente} Listas Unimed Vitoria.xlsx"
+
+                    st.success("Listas da Unimed Vitória geradas com sucesso!")
+                    st.download_button(
+                        label="⬇️ Baixar Lista Pronta (Unimed Vitória)",
+                        data=buffer,
+                        file_name=nome_arquivo_final,
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        type="primary"
+                    )
+
+
+                # ==========================================
+                # ROTA 3: GERAÇÃO EXCEL - UNIMED BRASIL
                 # ==========================================
                 else:
                     tuss_padrao_dit = carregar_tuss_padrao()
@@ -581,14 +759,6 @@ if st.button("Gerar Lista de Presença", type="primary"):
                         cel_valor = aba_modelo_original.cell(row=r, column=1).value
                         if isinstance(cel_valor, str) and (cel_valor.strip() == '[]' or cel_valor.strip().lower() == 'x'):
                             linha_inicio_dados = r
-                            break
-
-                    cartao = ""
-                    padrao_cartao = re.compile(r'\b(cart(?:ã|a)o|carteirinha|cod(?:igo)?\s*do?\s*cart(?:ã|a)o|n(?:u|o|º)?\s*da?\s*carteirinha)\s*[:-]?\s*(.*)', re.IGNORECASE)
-                    for linha in texto_completo:
-                        match_cartao = padrao_cartao.search(linha)
-                        if match_cartao:
-                            cartao = match_cartao.group(2).strip()
                             break
 
                     wb_novo = openpyxl.Workbook()
@@ -641,7 +811,7 @@ if st.button("Gerar Lista de Presença", type="primary"):
 
                         processar_placeholders_e_limpar_x(
                             aba_pronta, paciente, espec, nome_profissional_cabecalho, 
-                            cartao, senha_digitada, dados_unidade_atual, linha_inicio_dados
+                            cartao, senha_digitada, dados_unidade_atual, mes, linha_inicio_dados
                         )
 
                         estilos_colunas = {col: aba_modelo_original.cell(row=linha_inicio_dados, column=col) for col in range(1, 6)}
