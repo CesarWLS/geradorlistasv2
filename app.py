@@ -20,7 +20,7 @@ MODELO_PADRAO_NOME = "MODELOLISTA.xlsx"
 MODELO_UNIMED_VITORIA_NOME = "MODELO_UNIMED_VITORIA.xlsx"
 MODELO_UNIMED_VITORIA_RESP_NOME = "MODELO_UNIMED_VITORIA_RESP.xlsx"
 MODELO_UNIMED_CNU_NOME = "MODELO_UNIMED_CNU.xlsx"
-MODELO_DESPERTARE_NOME = "ModeloDespertare.docx"
+MODELO_DESPERTARE_NOME = "MODELO_DESPERTARE.docx"
 ARQUIVO_TUSS_PADRAO = "CODIGOS TUSS PADRÃO.txt"
 ARQUIVO_UNIDADES = "unidades.json"
 ARQUIVO_LOGO = "Logo.png"
@@ -289,6 +289,61 @@ def data_por_extenso(data_obj):
         return ""
     return f"{data_obj.day} de {MESES_PT[data_obj.month]} de {data_obj.year}"
 
+def preencher_tabela_docx_xml(doc_obj, lista_sessoes):
+    """
+    Localiza a tabela de atendimentos no XML (inclusive se estiver dentro de controles de conteúdo w:sdt)
+    e preenche as linhas clonando a formatação da linha molde.
+    """
+    ns = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
+    tabela_alvo = None
+
+    for tbl_el in doc_obj._element.body.findall('.//w:tbl', ns):
+        rows = tbl_el.findall('w:tr', ns)
+        if len(rows) >= 2:
+            texto_cabecalho = "".join(rows[0].itertext()).upper()
+            if "DATA" in texto_cabecalho and "HORÁRIO" in texto_cabecalho:
+                tabela_alvo = tbl_el
+                break
+
+    if tabela_alvo is None or not lista_sessoes:
+        return
+
+    rows = tabela_alvo.findall('w:tr', ns)
+    linha_molde = rows[1]
+
+    # Limpa qualquer conteúdo residual da linha molde antes de clonar
+    for tc in linha_molde.findall('w:tc', ns):
+        p_list = tc.findall('w:p', ns)
+        for p_extra in p_list[1:]:
+            tc.remove(p_extra)
+        if p_list:
+            for r_el in p_list[0].findall('w:r', ns):
+                p_list[0].remove(r_el)
+
+    linhas_adicionadas = max(0, len(lista_sessoes) - 1)
+    for _ in range(linhas_adicionadas):
+        nova_linha = deepcopy(linha_molde)
+        tabela_alvo.append(nova_linha)
+
+    todas_linhas = tabela_alvo.findall('w:tr', ns)
+    for idx, sessao in enumerate(lista_sessoes):
+        linha_atual = todas_linhas[idx + 1]
+        celulas = linha_atual.findall('w:tc', ns)
+        valores_linha = [sessao['data'], sessao['horario'], ""]
+
+        for col_idx, val_texto in enumerate(valores_linha):
+            if col_idx < len(celulas):
+                tc = celulas[col_idx]
+                p_el = tc.find('w:p', ns)
+                if p_el is None:
+                    p_el = docx.oxml.OxmlElement('w:p')
+                    tc.append(p_el)
+                r_el = docx.oxml.OxmlElement('w:r')
+                t_el = docx.oxml.OxmlElement('w:t')
+                t_el.text = val_texto
+                r_el.append(t_el)
+                p_el.append(r_el)
+
 def gerar_workbook_horarios_separados(
     wb_modelo, especialidades_encontradas, profissionais, grade_horarios,
     ano, mes, feriados_br, paciente, cartao, senha_digitada, dados_unidade_atual,
@@ -296,8 +351,6 @@ def gerar_workbook_horarios_separados(
 ):
     """
     Motor compartilhado por Unimed Vitória (Clínica / Responsáveis) e Unimed CNU.
-    - Se forcar_horas_redondas=True (Unimed Vitória): quebra em blocos de 1h cheia sem juntar.
-    - Se forcar_horas_redondas=False (Unimed CNU): junta horários seguidos e mantém minutos quebrados.
     """
     aba_modelo_original = wb_modelo.worksheets[0]
 
@@ -309,7 +362,6 @@ def gerar_workbook_horarios_separados(
             except Exception:
                 pass
 
-    # Localiza linha inicial ([Data] na coluna C) e detecta o cabeçalho da tabela (1 linha acima)
     linha_inicio_dados = 17
     for r in range(1, aba_modelo_original.max_row + 1):
         cel_c = aba_modelo_original.cell(row=r, column=3).value
@@ -319,7 +371,6 @@ def gerar_workbook_horarios_separados(
 
     linha_cabecalho = linha_inicio_dados - 1
 
-    # Detecta se o modelo possui colunas de valor/TOTAL (Unimed Vitória Clínica)
     tem_valores = False
     for c in range(1, aba_modelo_original.max_column + 1):
         cab = aba_modelo_original.cell(row=linha_cabecalho, column=c).value
@@ -327,7 +378,6 @@ def gerar_workbook_horarios_separados(
             tem_valores = True
             break
 
-    # Detecta onde termina a tabela de itens (linha do TOTAL ou a linha imediatamente acima da Declaração)
     linha_insercao_fim = None
     for r in range(linha_inicio_dados + 1, aba_modelo_original.max_row + 1):
         cel_h = aba_modelo_original.cell(row=r, column=8).value
@@ -344,7 +394,7 @@ def gerar_workbook_horarios_separados(
         linha_insercao_fim = 31
 
     capacidade_modelo = linha_insercao_fim - linha_inicio_dados
-    col_limite_tabela = 10  # Coluna B (2) até Coluna I (9)
+    col_limite_tabela = 10
 
     wb_novo = openpyxl.Workbook()
     default_sheet = wb_novo.active
@@ -402,7 +452,6 @@ def gerar_workbook_horarios_separados(
         largura_necessaria_g = max(len(nome_profissional_limpo), len(texto_cabecalho_g)) * 1.15 + 4
         aba_pronta.column_dimensions['G'].width = max(largura_original_g, largura_necessaria_g)
 
-        # Insere linhas extras caso o mês tenha mais sessões que a capacidade padrão do modelo
         linhas_extras = max(0, len(datas_mes) - capacidade_modelo)
         if linhas_extras > 0:
             mesclagens_inferiores = []
@@ -464,7 +513,6 @@ def gerar_workbook_horarios_separados(
                 f"=SUM(I{linha_inicio_dados}:I{nova_linha_fim_tabela - 1})"
             )
 
-        # Limpa placeholders residuais nas linhas vazias restantes
         for r in range(linha_inicio_dados + len(datas_mes), nova_linha_fim_tabela):
             for col in range(3, 8):
                 celula_vazia = aba_pronta.cell(row=r, column=col)
@@ -758,32 +806,7 @@ if st.button("Gerar Lista de Presença", type="primary"):
                         lista_sessoes = sessoes_por_especialidade[espec]
 
                         doc_temp = docx.Document(io.BytesIO(bytes_brutos_modelo))
-                        tabela_alvo = None
-
-                        for tb in doc_temp.tables:
-                            if len(tb.rows) > 0:
-                                texto_cabecalho = " ".join([c.text.upper() for c in tb.rows[0].cells])
-                                if "DATA" in texto_cabecalho and "HORÁRIO" in texto_cabecalho:
-                                    tabela_alvo = tb
-                                    break
-
-                        linhas_adicionadas = max(0, len(lista_sessoes) - 1)
-
-                        if tabela_alvo and lista_sessoes:
-                            linha_molde = tabela_alvo.rows[1]
-
-                            for cell in linha_molde.cells:
-                                cell.text = ""
-
-                            for _ in range(linhas_adicionadas):
-                                nova_linha = deepcopy(linha_molde._tr)
-                                tabela_alvo._tbl.append(nova_linha)
-
-                            for idx, sessao in enumerate(lista_sessoes):
-                                linha_atual = tabela_alvo.rows[idx + 1]
-                                linha_atual.cells[0].text = sessao['data']
-                                linha_atual.cells[1].text = sessao['horario']
-                                linha_atual.cells[2].text = ""
+                        preencher_tabela_docx_xml(doc_temp, lista_sessoes)
 
                         buffer_tabela = io.BytesIO()
                         doc_temp.save(buffer_tabela)
@@ -794,6 +817,8 @@ if st.button("Gerar Lista de Presença", type="primary"):
                             "paciente": paciente,
                             "cpf": "Não consta na grade",
                             "nascimento": "Não consta na grade",
+                            "especialidade": espec,
+                            "quantidade": len(lista_sessoes),
                             "primeira_data": primeira_data_global_extenso,
                             "profissional": nome_profissional_completo,
                             "UNIDADE": dados_unidade_atual.get("UNIDADE", ""),
@@ -809,32 +834,32 @@ if st.button("Gerar Lista de Presença", type="primary"):
 
                         doc_limpo = docx.Document(buffer_pos_render)
 
-                        idx_data_extenso = -1
+                        # Remove parágrafos vazios extras entre a tabela e a assinatura do profissional
+                        # para compensar o crescimento da tabela e evitar quebra de página indesejada
+                        idx_inicio_espaco = -1
                         idx_assinatura = -1
 
                         for idx, p in enumerate(doc_limpo.paragraphs):
-                            if primeira_data_global_extenso and primeira_data_global_extenso in p.text:
-                                idx_data_extenso = idx
-                            if "____" in p.text or (nome_profissional_completo in p.text and idx_assinatura == -1):
+                            if "LOCAL DE ATENDIMENTO" in p.text.upper():
+                                idx_inicio_espaco = idx
+                            if "ASSINATURA DO PROFISSIONAL" in p.text.upper() and idx_assinatura == -1:
                                 idx_assinatura = idx
 
-                        if idx_data_extenso != -1 and idx_assinatura != -1 and idx_assinatura > idx_data_extenso:
-                            paragrafos_vazios_intervalo = []
-                            for idx in range(idx_data_extenso + 1, idx_assinatura):
-                                p = doc_limpo.paragraphs[idx]
-                                if not p.text.strip():
-                                    paragrafos_vazios_intervalo.append(p)
+                        if idx_inicio_espaco != -1 and idx_assinatura != -1 and idx_assinatura > idx_inicio_espaco:
+                            paragrafos_vazios_intervalo = [
+                                doc_limpo.paragraphs[idx]
+                                for idx in range(idx_inicio_espaco + 1, idx_assinatura)
+                                if not doc_limpo.paragraphs[idx].text.strip()
+                            ]
 
-                            LIMITE_SESSOES_SEGURAS = 6
-                            if len(lista_sessoes) > LIMITE_SESSOES_SEGURAS:
-                                excesso = len(lista_sessoes) - LIMITE_SESSOES_SEGURAS
-                                remover_qtd = min(len(paragrafos_vazios_intervalo), excesso)
-                                for i in range(remover_qtd):
-                                    p_remover = paragrafos_vazios_intervalo[i]
-                                    try:
-                                        p_remover._element.getparent().remove(p_remover._element)
-                                    except Exception:
-                                        pass
+                            # Cada sessão extra além da 1ª ocupa ~1 parágrafo de altura; mantém sempre pelo menos 2 de respiro
+                            remover_qtd = min(max(0, len(paragrafos_vazios_intervalo) - 2), max(0, len(lista_sessoes) - 1))
+                            for i in range(remover_qtd):
+                                p_remover = paragrafos_vazios_intervalo[i]
+                                try:
+                                    p_remover._element.getparent().remove(p_remover._element)
+                                except Exception:
+                                    pass
 
                         buffer_memoria = io.BytesIO()
                         doc_limpo.save(buffer_memoria)
