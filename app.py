@@ -25,8 +25,8 @@ ARQUIVO_TUSS_PADRAO = "CODIGOS TUSS PADRÃO.txt"
 ARQUIVO_UNIDADES = "unidades.json"
 ARQUIVO_LOGO = "Logo.png"
 
-# Expressão Regular flexível (Lê "17:00", "17h", "17H", "17h50" e separadores como "-", "às", "as")
-PADRAO_BUSCA_HORARIO = r'(?:[0-2]?\d)(?::[0-5]\d|[hH](?:[0-5]\d)?)\s*(?:às|as|-|–|—)\s*(?:[0-2]?\d)(?::[0-5]\d|[hH](?:[0-5]\d)?)'
+# Expressão Regular flexível: lê intervalos ("13:00 às 14:00", "13h - 14h") e horários avulsos ("13H", "13h30", "08:00")
+PADRAO_BUSCA_HORARIO = r'(?:[0-2]?\d)(?::[0-5]\d|[hH](?:[0-5]\d)?)(?:\s*(?:às|as|-|–|—)\s*(?:[0-2]?\d)(?::[0-5]\d|[hH](?:[0-5]\d)?))?'
 
 MESES_PT = {
     1: "Janeiro", 2: "Fevereiro", 3: "Março", 4: "Abril",
@@ -217,6 +217,14 @@ def extrair_minutos_intervalo(h_str):
             h2 = int(matches[1].group(1))
             m2 = int(matches[1].group(2) or matches[1].group(3) or 0)
             return (h1 * 60 + m1, h2 * 60 + m2)
+        except ValueError:
+            pass
+    elif len(matches) == 1:
+        try:
+            h1 = int(matches[0].group(1))
+            m1 = int(matches[0].group(2) or matches[0].group(3) or 0)
+            min_inicio = h1 * 60 + m1
+            return (min_inicio, min_inicio + 60)
         except ValueError:
             pass
     return None
