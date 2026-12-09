@@ -828,41 +828,8 @@ if st.button("Gerar Lista de Presença", type="primary"):
                         }
                         doc_final.render(contexto)
 
-                        buffer_pos_render = io.BytesIO()
-                        doc_final.save(buffer_pos_render)
-                        buffer_pos_render.seek(0)
-
-                        doc_limpo = docx.Document(buffer_pos_render)
-
-                        # Remove parágrafos vazios extras entre a tabela e a assinatura do profissional
-                        # para compensar o crescimento da tabela e evitar quebra de página indesejada
-                        idx_inicio_espaco = -1
-                        idx_assinatura = -1
-
-                        for idx, p in enumerate(doc_limpo.paragraphs):
-                            if "LOCAL DE ATENDIMENTO" in p.text.upper():
-                                idx_inicio_espaco = idx
-                            if "ASSINATURA DO PROFISSIONAL" in p.text.upper() and idx_assinatura == -1:
-                                idx_assinatura = idx
-
-                        if idx_inicio_espaco != -1 and idx_assinatura != -1 and idx_assinatura > idx_inicio_espaco:
-                            paragrafos_vazios_intervalo = [
-                                doc_limpo.paragraphs[idx]
-                                for idx in range(idx_inicio_espaco + 1, idx_assinatura)
-                                if not doc_limpo.paragraphs[idx].text.strip()
-                            ]
-
-                            # Cada sessão extra além da 1ª ocupa ~1 parágrafo de altura; mantém sempre pelo menos 2 de respiro
-                            remover_qtd = min(max(0, len(paragrafos_vazios_intervalo) - 2), max(0, len(lista_sessoes) - 1))
-                            for i in range(remover_qtd):
-                                p_remover = paragrafos_vazios_intervalo[i]
-                                try:
-                                    p_remover._element.getparent().remove(p_remover._element)
-                                except Exception:
-                                    pass
-
                         buffer_memoria = io.BytesIO()
-                        doc_limpo.save(buffer_memoria)
+                        doc_final.save(buffer_memoria)
                         buffer_memoria.seek(0)
                         buffers_gerados.append(buffer_memoria)
 
