@@ -18,6 +18,7 @@ from PIL import Image as PILImage
 # Nomes exatos dos arquivos que devem estar na mesma pasta
 MODELO_PADRAO_NOME = "MODELOLISTA.xlsx"
 MODELO_UNIMED_VITORIA_NOME = "MODELO_UNIMED_VITORIA.xlsx"
+MODELO_UNIMED_VITORIA_RESP_NOME = "MODELO_UNIMED_VITORIA_RESP.xlsx"
 MODELO_DESPERTARE_NOME = "ModeloDespertare.docx"
 ARQUIVO_TUSS_PADRAO = "CODIGOS TUSS PADRÃO.txt"
 ARQUIVO_UNIDADES = "unidades.json"
@@ -250,8 +251,7 @@ def unificar_horarios_seguidos(horarios_lista):
 def expandir_horarios_redondos(horarios_lista):
     """
     Não unifica horários. Cada sessão é convertida em blocos individuais
-    de 1 hora cheia/redonda (ex: 14:00-14:50 vira 14:00-15:00;
-    14:50-15:40 vira 15:00-16:00; 14:00-16:00 vira 14:00-15:00 e 15:00-16:00).
+    de 1 hora cheia/redonda.
     """
     if not horarios_lista: return []
 
@@ -285,6 +285,181 @@ def data_por_extenso(data_obj):
     if not data_obj:
         return ""
     return f"{data_obj.day} de {MESES_PT[data_obj.month]} de {data_obj.year}"
+
+def gerar_workbook_unimed_vitoria(
+    wb_modelo, especialidades_encontradas, profissionais, grade_horarios,
+    ano, mes, feriados_br, paciente, cartao, senha_digitada, dados_unidade_atual
+):
+    """
+    Motor dedicado da Unimed Vitória. Funciona tanto para o modelo da Clínica (com valores e TOTAL)
+    quanto para o modelo dos Responsáveis (sem valores).
+    """
+    aba_modelo_original = wb_modelo.worksheets[0]
+
+    imagens_cache = []
+    if hasattr(aba_modelo_original, '_images') and aba_modelo_original._images:
+        for img in aba_modelo_original._images:
+            try:
+                imagens_cache.append(img._data())
+            except Exception:
+                pass
+
+    # Detecta se o modelo possui colunas de valor/TOTAL ou se termina direto na declaração
+    tem_valores = False
+    for c in range(1, aba_modelo_original.max_column + 1):
+        cab = aba_modelo_original.cell(row=16, column=c).value
+        if isinstance(cab, str) and ("VALOR" in cab.upper() or "TOTAL" in cab.upper()):
+            tem_valores = True
+            break
+
+    linha_inicio_dados = 17
+    linha_fim_tabela_modelo = None
+
+    for r in range(1, aba_modelo_original.max_row + 1):
+        cel_c = aba_modelo_original.cell(row=r, column=3).value
+        if isinstance(cel_c, str) and "[DATA]" in cel_c.upper():
+            linha_inicio_dados = r
+
+        if r > linha_inicio_dados and linha_fim_tabela_modelo is None:
+            cel_h = aba_modelo_original.cell(row=r, column=8).value
+            cel_b = aba_modelo_original.cell(row=r, column=2).value
+            # No modelo Clínica, a tabela acaba na linha 'TOTAL' (col H). No Responsável, na 'Declaro...' (col B).
+            if isinstance(cel_h, str) and "TOTAL" in cel_h.upper():
+                linha_fim_tabela_modelo = r
+            elif isinstance(cel_b, str) and "DECLARO" in cel_b.upper():
+                linha_fim_tabela_modelo = r
+
+    if linha_fim_tabela_modelo is None:
+        linha_fim_tabela_modelo = 31 if tem_valores else 34
+
+    capacidade_modelo = linha_fim_tabela_modelo - linha_inicio_dados
+    col_limite_tabela = 10 if tem_valores else 8  # Col B..I (10) vs Col B..G (8)
+
+    wb_novo = openpyxl.Workbook()
+    default_sheet = wb_novo.active
+
+    for espec in especialidades_encontradas:
+        nome_profissional_completo = profissionais.get(espec.upper(), "Profissional não cadastrado")
+        nome_profissional_limpo = remover_conselho(nome_profissional_completo)
+
+        dias_dessa_espec = {}
+        for item in grade_horarios:
+            if item['especialidade'] == espec:
+                dia_sem = item['dia_semana']
+                if dia_sem not in dias_dessa_espec:
+                    dias_dessa_espec[dia_sem] = []
+                dias_dessa_espec[dia_sem].append(item['horario'])
+
+        for dia_sem in dias_dessa_espec:
+            dias_dessa_espec[dia_sem] = expandir_horarios_redondos(dias_dessa_espec[dia_sem])
+
+        datas_mes = []
+        data_atual = date(ano, mes, 1)
+        while data_atual.month == mes:
+            if data_atual.weekday() in dias_dessa_espec:
+                if data_atual.weekday() in [5, 6] or data_atual in feriados_br:
+                    data_atual += timedelta(days=1)
+                    continue
+
+                for hora_ini, hora_fim in dias_dessa_espec[data_atual.weekday()]:
+                    datas_mes.append({
+                        "Data": data_atual.strftime("%d/%m/%Y"),
+                        "Hora_Inicio": hora_ini,
+                        "Hora_Fim": hora_fim,
+                        "Profissional": nome_profissional_limpo
+                    })
+            data_atual += timedelta(days=1)
+
+        nome_aba = limpar_nome_arquivo(espec)[:30] or "Terapia"
+        
+        aba_pronta = clonar_aba_com_estilo(
+            wb_modelo, wb_novo, nome_aba, 
+            imagens_cache=imagens_cache
+        )
+
+        processar_placeholders_unimed_vitoria(
+            aba_pronta, paciente, espec, nome_profissional_limpo, 
+            cartao, senha_digitada, dados_unidade_atual, mes
+        )
+
+        # Insere linhas extras caso o mês tenha mais sessões que a capacidade padrão do modelo
+        linhas_extras = max(0, len(datas_mes) - capacidade_modelo)
+        if linhas_extras > 0:
+            mesclagens_inferiores = []
+            for rng in list(aba_pronta.merged_cells.ranges):
+                if rng.min_row >= linha_fim_tabela_modelo:
+                    mesclagens_inferiores.append((rng.min_row, rng.min_col, rng.max_row, rng.max_col))
+                    aba_pronta.unmerge_cells(str(rng))
+
+            max_row_antes = aba_pronta.max_row
+            alturas_inferiores = {
+                r: aba_modelo_original.row_dimensions[r].height
+                for r in range(linha_fim_tabela_modelo, max_row_antes + 1)
+            }
+
+            aba_pronta.insert_rows(linha_fim_tabela_modelo, amount=linhas_extras)
+
+            for min_r, min_c, max_r, max_c in mesclagens_inferiores:
+                aba_pronta.merge_cells(
+                    start_row=min_r + linhas_extras, start_column=min_c,
+                    end_row=max_r + linhas_extras, end_column=max_c
+                )
+
+            altura_linha_dados = aba_modelo_original.row_dimensions[linha_inicio_dados].height or 15.75
+            for r_dados in range(linha_inicio_dados, linha_fim_tabela_modelo + linhas_extras):
+                aba_pronta.row_dimensions[r_dados].height = altura_linha_dados
+
+            for r_antiga, alt in alturas_inferiores.items():
+                aba_pronta.row_dimensions[r_antiga + linhas_extras].height = alt
+
+        nova_linha_fim_tabela = linha_fim_tabela_modelo + linhas_extras
+
+        estilos_colunas = {col: aba_modelo_original.cell(row=linha_inicio_dados, column=col) for col in range(2, col_limite_tabela)}
+        local_padrao = aba_modelo_original.cell(row=linha_inicio_dados, column=4).value or "CLÍNICA "
+        valor_padrao = aba_modelo_original.cell(row=linha_inicio_dados, column=8).value if tem_valores else None
+
+        for idx, registro in enumerate(datas_mes):
+            linha_atual = linha_inicio_dados + idx
+
+            escrever_celula_segura(aba_pronta, linha_atual, 2, float(idx + 1))             # Coluna B: ITEM
+            escrever_celula_segura(aba_pronta, linha_atual, 3, registro["Data"])          # Coluna C: [Data]
+            escrever_celula_segura(aba_pronta, linha_atual, 4, local_padrao)              # Coluna D: Local
+            escrever_celula_segura(aba_pronta, linha_atual, 5, registro["Hora_Inicio"])   # Coluna E: [Hora_Inicio]
+            escrever_celula_segura(aba_pronta, linha_atual, 6, registro["Hora_Fim"])      # Coluna F: [Hora_Fim]
+            escrever_celula_segura(aba_pronta, linha_atual, 7, registro["Profissional"])  # Coluna G: [Profissional]
+            
+            if tem_valores:
+                if valor_padrao is not None:
+                    escrever_celula_segura(aba_pronta, linha_atual, 8, valor_padrao)
+                escrever_celula_segura(aba_pronta, linha_atual, 9, f"=H{linha_atual}")
+
+            for col in range(2, col_limite_tabela):
+                celula_atual = aba_pronta.cell(row=linha_atual, column=col)
+                if not isinstance(celula_atual, MergedCell):
+                    copiar_estilos_celula(estilos_colunas[col], celula_atual)
+
+        if tem_valores:
+            escrever_celula_segura(
+                aba_pronta, nova_linha_fim_tabela, 9,
+                f"=SUM(I{linha_inicio_dados}:I{nova_linha_fim_tabela - 1})"
+            )
+
+        # Limpa placeholders residuais nas linhas vazias restantes
+        for r in range(linha_inicio_dados + len(datas_mes), nova_linha_fim_tabela):
+            for col in range(3, 8):
+                celula_vazia = aba_pronta.cell(row=r, column=col)
+                if not isinstance(celula_vazia, MergedCell) and isinstance(celula_vazia.value, str):
+                    if any(tag in celula_vazia.value.upper() for tag in ["[DATA]", "[HORA_INICIO]", "[HORA_FIM]", "[PROFISSIONAL]"]):
+                        celula_vazia.value = ""
+
+    if default_sheet in wb_novo.worksheets and len(wb_novo.worksheets) > 1:
+        wb_novo.remove(default_sheet)
+    wb_novo.active = 0
+
+    buffer = io.BytesIO()
+    wb_novo.save(buffer)
+    buffer.seek(0)
+    return buffer
 
 
 # ==========================================
@@ -336,9 +511,11 @@ if is_docx_plan:
     tipo_arquivo_permitido = ["docx"]
     nome_modelo_alvo = MODELO_DESPERTARE_NOME
 elif is_unimed_vitoria:
-    tem_modelo_local = os.path.exists(MODELO_UNIMED_VITORIA_NOME)
+    tem_modelo_clinica = os.path.exists(MODELO_UNIMED_VITORIA_NOME)
+    tem_modelo_resp = os.path.exists(MODELO_UNIMED_VITORIA_RESP_NOME)
+    tem_modelo_local = tem_modelo_clinica and tem_modelo_resp
     tipo_arquivo_permitido = ["xlsx"]
-    nome_modelo_alvo = MODELO_UNIMED_VITORIA_NOME
+    nome_modelo_alvo = f"{MODELO_UNIMED_VITORIA_NOME} e {MODELO_UNIMED_VITORIA_RESP_NOME}"
 else:
     tem_modelo_local = os.path.exists(MODELO_PADRAO_NOME)
     tipo_arquivo_permitido = ["xlsx"]
@@ -403,12 +580,29 @@ if especialidades_pre_encontradas and not is_docx_plan and not is_unimed_vitoria
 st.divider()
 
 arquivo_modelo = None
-if tem_modelo_local:
-    st.success(f"✅ O modelo padrão da clínica já está carregado para o plano {tipo_plano}.")
-    arquivo_modelo = st.file_uploader(f"2. Modelo Alternativo (Opcional - anexe se quiser sobrescrever o {tipo_arquivo_permitido[0]})", type=tipo_arquivo_permitido)
+arquivo_modelo_vitoria_clinica = None
+arquivo_modelo_vitoria_resp = None
+
+if is_unimed_vitoria:
+    if tem_modelo_local:
+        st.success("✅ Os dois modelos padrão da Unimed Vitória (Clínica e Responsáveis) estão carregados.")
+        with st.expander("2. Modelos Alternativos (Opcional - sobrescrever planilhas padrão)"):
+            arquivo_modelo_vitoria_clinica = st.file_uploader("Modelo Clínica (.xlsx)", type=["xlsx"])
+            arquivo_modelo_vitoria_resp = st.file_uploader("Modelo Responsáveis (.xlsx)", type=["xlsx"])
+    else:
+        if not tem_modelo_clinica:
+            st.warning(f"⚠️ Arquivo '{MODELO_UNIMED_VITORIA_NOME}' não encontrado. Anexe abaixo:")
+            arquivo_modelo_vitoria_clinica = st.file_uploader("2a. Modelo Unimed Vitória - Clínica (.xlsx) [OBRIGATÓRIO]", type=["xlsx"])
+        if not tem_modelo_resp:
+            st.warning(f"⚠️ Arquivo '{MODELO_UNIMED_VITORIA_RESP_NOME}' não encontrado. Anexe abaixo:")
+            arquivo_modelo_vitoria_resp = st.file_uploader("2b. Modelo Unimed Vitória - Responsáveis (.xlsx) [OBRIGATÓRIO]", type=["xlsx"])
 else:
-    st.warning(f"⚠️ O arquivo '{nome_modelo_alvo}' não foi encontrado. Por favor, anexe o modelo manualmente.")
-    arquivo_modelo = st.file_uploader(f"2. Modelo da Planilha Padrão ({tipo_arquivo_permitido[0]}) [OBRIGATÓRIO]", type=tipo_arquivo_permitido)
+    if tem_modelo_local:
+        st.success(f"✅ O modelo padrão da clínica já está carregado para o plano {tipo_plano}.")
+        arquivo_modelo = st.file_uploader(f"2. Modelo Alternativo (Opcional - anexe se quiser sobrescrever o {tipo_arquivo_permitido[0]})", type=tipo_arquivo_permitido)
+    else:
+        st.warning(f"⚠️ O arquivo '{nome_modelo_alvo}' não foi encontrado. Por favor, anexe o modelo manualmente.")
+        arquivo_modelo = st.file_uploader(f"2. Modelo da Planilha Padrão ({tipo_arquivo_permitido[0]}) [OBRIGATÓRIO]", type=tipo_arquivo_permitido)
 
 
 # ==========================================
@@ -416,9 +610,19 @@ else:
 # ==========================================
 
 if st.button("Gerar Lista de Presença", type="primary"):
+    # Limpa downloads anteriores ao iniciar uma nova geração
+    st.session_state.pop("arquivos_gerados", None)
+
+    modelos_vitoria_ok = (
+        (tem_modelo_clinica or arquivo_modelo_vitoria_clinica is not None) and
+        (tem_modelo_resp or arquivo_modelo_vitoria_resp is not None)
+    ) if is_unimed_vitoria else True
+
     if not arquivo_grade:
         st.error("Por favor, faça o upload da Grade (Word) antes de continuar.")
-    elif not tem_modelo_local and not arquivo_modelo:
+    elif is_unimed_vitoria and not modelos_vitoria_ok:
+        st.error("Por favor, anexe os dois modelos da Unimed Vitória (Clínica e Responsáveis) antes de continuar.")
+    elif not is_unimed_vitoria and not tem_modelo_local and not arquivo_modelo:
         st.error(f"Por favor, faça o upload do Modelo ({tipo_arquivo_permitido[0]}) antes de continuar.")
     else:
         with st.spinner('Lendo dados e gerando listas...'):
@@ -625,186 +829,53 @@ if st.button("Gerar Lista de Presença", type="primary"):
                         composer.save(buffer_final)
                         buffer_final.seek(0)
 
-                        nome_arquivo_final = f"{paciente} Listas Despertare.docx"
-                        st.success("Listas geradas com sucesso!")
-                        st.download_button(
-                            label="⬇️ Baixar Lista Pronta (Word)",
-                            data=buffer_final,
-                            file_name=nome_arquivo_final,
-                            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                            type="primary"
-                        )
+                        st.session_state["arquivos_gerados"] = [
+                            {
+                                "label": "⬇️ Baixar Lista Pronta (Word)",
+                                "data": buffer_final.getvalue(),
+                                "file_name": f"{paciente} Listas Despertare.docx",
+                                "mime": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                            }
+                        ]
 
 
                 # ==========================================
-                # ROTA 2: GERAÇÃO EXCEL - UNIMED VITÓRIA
+                # ROTA 2: GERAÇÃO EXCEL - UNIMED VITÓRIA (DUPLA)
                 # ==========================================
                 elif is_unimed_vitoria:
-                    if arquivo_modelo is not None:
-                        wb_modelo = openpyxl.load_workbook(arquivo_modelo, data_only=False)
-                    else:
-                        wb_modelo = openpyxl.load_workbook(MODELO_UNIMED_VITORIA_NOME, data_only=False)
-                    
-                    aba_modelo_original = wb_modelo.worksheets[0]
-
-                    imagens_cache = []
-                    if hasattr(aba_modelo_original, '_images') and aba_modelo_original._images:
-                        for img in aba_modelo_original._images:
-                            try:
-                                imagens_cache.append(img._data())
-                            except: pass
-
-                    # Localiza dinamicamente a linha onde começa a tabela ([Data] na coluna C) e a linha do TOTAL
-                    linha_inicio_dados = 17
-                    linha_total_modelo = 31
-                    for r in range(1, aba_modelo_original.max_row + 1):
-                        cel_c = aba_modelo_original.cell(row=r, column=3).value
-                        if isinstance(cel_c, str) and "[DATA]" in cel_c.upper():
-                            linha_inicio_dados = r
-                        cel_h = aba_modelo_original.cell(row=r, column=8).value
-                        if isinstance(cel_h, str) and "TOTAL" in cel_h.upper():
-                            linha_total_modelo = r
-
-                    capacidade_modelo = linha_total_modelo - linha_inicio_dados
-
-                    wb_novo = openpyxl.Workbook()
-                    default_sheet = wb_novo.active
-
-                    for espec in especialidades_encontradas:
-                        nome_profissional_completo = profissionais.get(espec.upper(), "Profissional não cadastrado")
-                        nome_profissional_limpo = remover_conselho(nome_profissional_completo)
-
-                        dias_dessa_espec = {}
-                        for item in grade_horarios:
-                            if item['especialidade'] == espec:
-                                dia_sem = item['dia_semana']
-                                if dia_sem not in dias_dessa_espec:
-                                    dias_dessa_espec[dia_sem] = []
-                                dias_dessa_espec[dia_sem].append(item['horario'])
-
-                        # NÃO unifica horários: expande cada hora corrida em bloco redondo de 1h
-                        for dia_sem in dias_dessa_espec:
-                            dias_dessa_espec[dia_sem] = expandir_horarios_redondos(dias_dessa_espec[dia_sem])
-
-                        datas_mes = []
-                        data_atual = date(ano, mes, 1)
-                        while data_atual.month == mes:
-                            if data_atual.weekday() in dias_dessa_espec:
-                                if data_atual.weekday() in [5, 6] or data_atual in feriados_br:
-                                    data_atual += timedelta(days=1)
-                                    continue
-
-                                for hora_ini, hora_fim in dias_dessa_espec[data_atual.weekday()]:
-                                    datas_mes.append({
-                                        "Data": data_atual.strftime("%d/%m/%Y"),
-                                        "Hora_Inicio": hora_ini,
-                                        "Hora_Fim": hora_fim,
-                                        "Profissional": nome_profissional_limpo
-                                    })
-                            data_atual += timedelta(days=1)
-
-                        nome_aba = limpar_nome_arquivo(espec)[:30] or "Terapia"
-                        
-                        aba_pronta = clonar_aba_com_estilo(
-                            wb_modelo, wb_novo, nome_aba, 
-                            imagens_cache=imagens_cache
-                        )
-
-                        processar_placeholders_unimed_vitoria(
-                            aba_pronta, paciente, espec, nome_profissional_limpo, 
-                            cartao, senha_digitada, dados_unidade_atual, mes
-                        )
-
-                        # Se houver mais sessões do que as linhas do modelo, insere linhas extras antes do TOTAL
-                        linhas_extras = max(0, len(datas_mes) - capacidade_modelo)
-                        if linhas_extras > 0:
-                            # Salva mesclagens e alturas das linhas que ficam a partir do TOTAL (ex: linha 32 da assinatura)
-                            mesclagens_inferiores = []
-                            for rng in list(aba_pronta.merged_cells.ranges):
-                                if rng.min_row >= linha_total_modelo:
-                                    mesclagens_inferiores.append((rng.min_row, rng.min_col, rng.max_row, rng.max_col))
-                                    aba_pronta.unmerge_cells(str(rng))
-
-                            max_row_antes = aba_pronta.max_row
-                            alturas_inferiores = {
-                                r: aba_modelo_original.row_dimensions[r].height
-                                for r in range(linha_total_modelo, max_row_antes + 1)
-                            }
-
-                            aba_pronta.insert_rows(linha_total_modelo, amount=linhas_extras)
-
-                            # Restaura mesclagens deslocadas
-                            for min_r, min_c, max_r, max_c in mesclagens_inferiores:
-                                aba_pronta.merge_cells(
-                                    start_row=min_r + linhas_extras, start_column=min_c,
-                                    end_row=max_r + linhas_extras, end_column=max_c
-                                )
-
-                            # Garante altura normal nas linhas de atendimento e desloca as alturas do rodapé (ex: linha 32 -> 32 + extras)
-                            altura_linha_dados = aba_modelo_original.row_dimensions[linha_inicio_dados].height or 15.75
-                            for r_dados in range(linha_inicio_dados, linha_total_modelo + linhas_extras):
-                                aba_pronta.row_dimensions[r_dados].height = altura_linha_dados
-
-                            for r_antiga, alt in alturas_inferiores.items():
-                                aba_pronta.row_dimensions[r_antiga + linhas_extras].height = alt
-
-                        nova_linha_total = linha_total_modelo + linhas_extras
-
-                        # Guarda estilos (colunas B até I) e valores padrão da primeira linha de dados (linha 17)
-                        estilos_colunas = {col: aba_modelo_original.cell(row=linha_inicio_dados, column=col) for col in range(2, 10)}
-                        local_padrao = aba_modelo_original.cell(row=linha_inicio_dados, column=4).value or "CLÍNICA "
-                        valor_padrao = aba_modelo_original.cell(row=linha_inicio_dados, column=8).value
-
-                        # Preenche os atendimentos e atualiza a numeração sequencial na coluna ITEM (Coluna B)
-                        for idx, registro in enumerate(datas_mes):
-                            linha_atual = linha_inicio_dados + idx
-
-                            escrever_celula_segura(aba_pronta, linha_atual, 2, float(idx + 1))             # Coluna B: ITEM (1, 2, 3...)
-                            escrever_celula_segura(aba_pronta, linha_atual, 3, registro["Data"])          # Coluna C: [Data]
-                            escrever_celula_segura(aba_pronta, linha_atual, 4, local_padrao)              # Coluna D: Local de Atendimento
-                            escrever_celula_segura(aba_pronta, linha_atual, 5, registro["Hora_Inicio"])   # Coluna E: [Hora_Inicio]
-                            escrever_celula_segura(aba_pronta, linha_atual, 6, registro["Hora_Fim"])      # Coluna F: [Hora_Fim]
-                            escrever_celula_segura(aba_pronta, linha_atual, 7, registro["Profissional"])  # Coluna G: [Profissional]
-                            
-                            if valor_padrao is not None:
-                                escrever_celula_segura(aba_pronta, linha_atual, 8, valor_padrao)          # Coluna H: Valor por Sessão
-
-                            for col in range(2, 10):
-                                celula_atual = aba_pronta.cell(row=linha_atual, column=col)
-                                if not isinstance(celula_atual, MergedCell):
-                                    copiar_estilos_celula(estilos_colunas[col], celula_atual)
-                            
-                            escrever_celula_segura(aba_pronta, linha_atual, 9, f"=H{linha_atual}")
-
-                        # Atualiza a fórmula do TOTAL para somar até a última linha (incluindo as linhas extras)
-                        escrever_celula_segura(aba_pronta, nova_linha_total, 9, f"=SUM(I{linha_inicio_dados}:I{nova_linha_total - 1})")
-
-                        # Limpa placeholders residuais nas linhas vazias antes do TOTAL (caso haja menos de 14 sessões)
-                        for r in range(linha_inicio_dados + len(datas_mes), nova_linha_total):
-                            for col in range(3, 8):
-                                celula_vazia = aba_pronta.cell(row=r, column=col)
-                                if not isinstance(celula_vazia, MergedCell) and isinstance(celula_vazia.value, str):
-                                    if any(tag in celula_vazia.value.upper() for tag in ["[DATA]", "[HORA_INICIO]", "[HORA_FIM]", "[PROFISSIONAL]"]):
-                                        celula_vazia.value = ""
-
-                    if default_sheet in wb_novo.worksheets and len(wb_novo.worksheets) > 1:
-                        wb_novo.remove(default_sheet)
-                    wb_novo.active = 0
-
-                    buffer = io.BytesIO()
-                    wb_novo.save(buffer)
-                    buffer.seek(0)
-                    
-                    nome_arquivo_final = f"{paciente} Listas Unimed Vitoria.xlsx"
-
-                    st.success("Listas da Unimed Vitória geradas com sucesso!")
-                    st.download_button(
-                        label="⬇️ Baixar Lista Pronta (Unimed Vitória)",
-                        data=buffer,
-                        file_name=nome_arquivo_final,
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        type="primary"
+                    wb_modelo_clinica = openpyxl.load_workbook(
+                        arquivo_modelo_vitoria_clinica if arquivo_modelo_vitoria_clinica is not None else MODELO_UNIMED_VITORIA_NOME,
+                        data_only=False
                     )
+                    wb_modelo_resp = openpyxl.load_workbook(
+                        arquivo_modelo_vitoria_resp if arquivo_modelo_vitoria_resp is not None else MODELO_UNIMED_VITORIA_RESP_NOME,
+                        data_only=False
+                    )
+
+                    buffer_clinica = gerar_workbook_unimed_vitoria(
+                        wb_modelo_clinica, especialidades_encontradas, profissionais, grade_horarios,
+                        ano, mes, feriados_br, paciente, cartao, senha_digitada, dados_unidade_atual
+                    )
+
+                    buffer_resp = gerar_workbook_unimed_vitoria(
+                        wb_modelo_resp, especialidades_encontradas, profissionais, grade_horarios,
+                        ano, mes, feriados_br, paciente, cartao, senha_digitada, dados_unidade_atual
+                    )
+
+                    st.session_state["arquivos_gerados"] = [
+                        {
+                            "label": "⬇️ Baixar Lista Clínica (Com Valores)",
+                            "data": buffer_clinica.getvalue(),
+                            "file_name": f"{paciente} Listas Unimed Vitoria (Clinica).xlsx",
+                            "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                        },
+                        {
+                            "label": "⬇️ Baixar Lista Responsáveis (Sem Valores)",
+                            "data": buffer_resp.getvalue(),
+                            "file_name": f"{paciente} Listas Unimed Vitoria (Responsaveis).xlsx",
+                            "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                        }
+                    ]
 
 
                 # ==========================================
@@ -918,16 +989,51 @@ if st.button("Gerar Lista de Presença", type="primary"):
                     wb_novo.save(buffer)
                     buffer.seek(0)
                     
-                    nome_arquivo_final = f"{paciente} Listas de Presenca.xlsx"
-
-                    st.success("Listas geradas com sucesso!")
-                    st.download_button(
-                        label="⬇️ Baixar Lista Pronta (Excel)",
-                        data=buffer,
-                        file_name=nome_arquivo_final,
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        type="primary"
-                    )
+                    st.session_state["arquivos_gerados"] = [
+                        {
+                            "label": "⬇️ Baixar Lista Pronta (Excel)",
+                            "data": buffer.getvalue(),
+                            "file_name": f"{paciente} Listas de Presenca.xlsx",
+                            "mime": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                        }
+                    ]
 
             except Exception as e:
                 st.error(f"Ocorreu um erro ao processar os arquivos: {e}")
+
+# ==========================================
+# EXIBIÇÃO PERSISTENTE DOS BOTÕES DE DOWNLOAD
+# ==========================================
+if "arquivos_gerados" in st.session_state and st.session_state["arquivos_gerados"]:
+    arquivos = st.session_state["arquivos_gerados"]
+    st.success("Listas geradas com sucesso!")
+    
+    if len(arquivos) == 2:
+        col_dl1, col_dl2 = st.columns(2)
+        with col_dl1:
+            st.download_button(
+                label=arquivos[0]["label"],
+                data=arquivos[0]["data"],
+                file_name=arquivos[0]["file_name"],
+                mime=arquivos[0]["mime"],
+                type="primary",
+                use_container_width=True
+            )
+        with col_dl2:
+            st.download_button(
+                label=arquivos[1]["label"],
+                data=arquivos[1]["data"],
+                file_name=arquivos[1]["file_name"],
+                mime=arquivos[1]["mime"],
+                type="secondary",
+                use_container_width=True
+            )
+    else:
+        arq = arquivos[0]
+        st.download_button(
+            label=arq["label"],
+            data=arq["data"],
+            file_name=arq["file_name"],
+            mime=arq["mime"],
+            type="primary"
+        )
