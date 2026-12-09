@@ -579,7 +579,7 @@ with col_unidade:
 with col_plano:
     tipo_plano = st.selectbox(
         "Selecione o Plano de Saúde:", 
-        options=["Unimed Brasil", "Unimed Vitória", "Unimed CNU", "Leve Saúde (Em breve)", "Assim Saúde (Em breve)", "Despertare"],
+        options=["Unimed Brasil", "Unimed Vitória", "Unimed CNU", "Despertare", "Leve Saúde (Em breve)", "Assim Saúde (Em breve)"],
         index=0
     )
 
