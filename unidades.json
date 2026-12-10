@@ -34,5 +34,11 @@
         "CNPJ": "61.540.758/0001-07",
         "PRESTADOR": "",
         "ENDERECO": "Rua Doutor Francisco Freitas Lima, 52, Vila Velha, Centro"
+    },
+      "CAXIAS": {
+        "UNIDADE": "CLINICA DE DESENVOLVIMENTO INFANTIL DESPERTARE CAXIAS",
+        "CNPJ": "66.916.931/0001-42",
+        "PRESTADOR": "",
+        "ENDERECO": "Avenida PERIMETRAL PROFESSOR JOSE DE SOUZA HERDY, 476, Duque de Caxias, RJ"
     }
 }
